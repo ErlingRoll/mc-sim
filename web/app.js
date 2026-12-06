@@ -247,21 +247,25 @@ function renderCameras(run) {
   find('show-all').hidden = !cameraFocus;
   find('fullscreen').hidden = !document.fullscreenEnabled;
   grid.classList.toggle('sim-camera-focused', Boolean(cameraFocus));
-  const names = new Map(run.teams.map(team => [team.id, team.name]));
+  const teams = new Map(run.teams.map((team, index) => [team.id, { name: team.name, index }]));
   for (const agent of run.agents) {
     let tile = tiles.get(agent.id);
     if (!tile) {
       const node = element('article', 'sim-camera');
+      const team = teams.get(agent.team);
+      node.dataset.team = team.index;
       const view = element('div', 'sim-camera-view');
       const name = button(agent.name, 'sim-camera-name', () => {
         cameraFocus = agent.id;
         renderCameras(state.run);
         find('show-all').focus();
       });
-      name.setAttribute('aria-label', 'Focus camera for ' + agent.name);
+      name.setAttribute('aria-label', 'Focus camera for ' + agent.name + ', ' + team.name + ' team');
+      const identity = element('div', 'sim-camera-identity');
+      identity.append(name, element('span', 'sim-camera-team', team.name));
       const meta = element('span', 'sim-muted');
       const label = element('div', 'sim-camera-label');
-      label.append(name, meta);
+      label.append(identity, meta);
       const detail = element('p', 'sim-camera-detail sim-muted');
       node.append(view, label, detail);
       grid.append(node);
@@ -283,7 +287,7 @@ function renderCameras(run) {
       } else tile.view.append(element('span', 'sim-muted', placeholder));
     } else if (!source) setText(tile.view.firstChild, placeholder);
     const health = agent.health === undefined ? '' : Math.ceil(agent.health) + ' HP';
-    setText(tile.meta, [names.get(agent.team), readableDimension(agent.dimension), health].filter(Boolean).join(' · '));
+    setText(tile.meta, [readableDimension(agent.dimension), health].filter(Boolean).join(' · '));
     setText(tile.detail, [agent.action, agent.detail].filter(Boolean).join(' · '));
   }
 }
