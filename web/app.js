@@ -338,6 +338,10 @@ function renderInventory(tile, agent) {
   );
 }
 
+function teamLabels(run) {
+  return new Map(run?.teams.map((team, index) => [team.id, { name: team.name, index }]));
+}
+
 function renderCameras(run) {
   if (!monitorOpen || !run || ['stopped', 'failed'].includes(run.phase)) {
     grid.replaceChildren();
@@ -349,7 +353,7 @@ function renderCameras(run) {
   find('show-all').hidden = !cameraFocus;
   find('fullscreen').hidden = !document.fullscreenEnabled;
   grid.classList.toggle('sim-camera-focused', Boolean(cameraFocus));
-  const teams = new Map(run.teams.map((team, index) => [team.id, { name: team.name, index }]));
+  const teams = teamLabels(run);
   for (const agent of run.agents) {
     let tile = tiles.get(agent.id);
     if (!tile) {
@@ -453,11 +457,11 @@ function renderProgress(run) {
 
 function renderChat(run) {
   const reference = run?.id ?? null;
-  const teams = new Map(run?.teams.map(team => [team.id, team.name]));
+  const teams = teamLabels(run);
   if (teamChatFilter.dataset.run !== (reference ?? '')) {
     teamChatFilter.dataset.run = reference ?? '';
     teamChatFilter.replaceChildren(new Option('All teams', ''),
-      ...Array.from(teams, ([id, name]) => new Option(name, id)));
+      ...Array.from(teams, ([id, team]) => new Option(team.name, id)));
     find('team-chat-filter-label').hidden = !run?.chatSettings.team || teams.size < 2;
   }
   renderChatFeed('team', run, teams, teamChatFilter.value);
@@ -482,10 +486,12 @@ function renderChatFeed(channel, run, teams, team = '') {
   list.replaceChildren();
   for (const message of messages) {
     const row = element('li', 'sim-chat-message');
+    const senderTeam = teams.get(message.team);
+    if (senderTeam) row.dataset.team = senderTeam.index;
     const time = element('time', 'sim-muted', duration(message.elapsedMs));
     time.dateTime = 'PT' + Math.floor(message.elapsedMs / 1000) + 'S';
     const header = element('div', 'sim-chat-message-header');
-    header.append(element('strong', '', message.sender), element('span', 'sim-muted', teams.get(message.team)));
+    header.append(element('strong', '', message.sender), element('span', 'sim-muted', senderTeam?.name));
     const body = element('div');
     body.append(header, element('p', '', message.text));
     row.append(time, body);

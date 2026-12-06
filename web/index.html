@@ -151,18 +151,18 @@
           </div>
         </div>
       </section>
-      <section class="sim-panel sim-camera-panel" id="sim-camera-panel" aria-labelledby="sim-camera-title" hidden>
-        <header class="sim-section-head sim-camera-head">
-          <h2 id="sim-camera-title">First-person cameras</h2>
-          <div class="sim-camera-actions">
-            <button id="sim-show-all" type="button" hidden>All cameras</button>
-            <button id="sim-fullscreen" type="button" hidden>Full screen</button>
-          </div>
-        </header>
-        <div id="sim-cameras"></div>
-      </section>
       <div class="sim-monitor-details">
-        <section class="sim-panel" aria-labelledby="sim-team-chat-title">
+        <section class="sim-panel sim-camera-panel" id="sim-camera-panel" aria-labelledby="sim-camera-title" hidden>
+          <header class="sim-section-head sim-camera-head">
+            <h2 id="sim-camera-title">First-person cameras</h2>
+            <div class="sim-camera-actions">
+              <button id="sim-show-all" type="button" hidden>All cameras</button>
+              <button id="sim-fullscreen" type="button" hidden>Full screen</button>
+            </div>
+          </header>
+          <div id="sim-cameras"></div>
+        </section>
+        <section class="sim-panel sim-team-chat" aria-labelledby="sim-team-chat-title">
           <header class="sim-section-head sim-chat-head">
             <div>
               <h2 id="sim-team-chat-title">Team chat</h2>
@@ -176,7 +176,7 @@
           <p id="sim-team-chat-empty" class="sim-muted sim-chat-empty">Start a run to view chat.</p>
           <ol id="sim-team-chat-messages" class="sim-chat-messages" aria-label="Team messages" hidden></ol>
         </section>
-        <section class="sim-panel" aria-labelledby="sim-all-chat-title">
+        <section class="sim-panel sim-all-chat" aria-labelledby="sim-all-chat-title">
           <header class="sim-section-head sim-chat-head">
             <div>
               <h2 id="sim-all-chat-title">All chat</h2>
@@ -186,12 +186,12 @@
           <p id="sim-all-chat-empty" class="sim-muted sim-chat-empty">Start a run to view chat.</p>
           <ol id="sim-all-chat-messages" class="sim-chat-messages" aria-label="Public messages" hidden></ol>
         </section>
-        <section class="sim-panel sim-goals-summary" aria-labelledby="sim-progress-title">
-          <header class="sim-section-head"><h2 id="sim-progress-title">Team goal progress</h2></header>
-          <p class="sim-muted sim-no-run" id="sim-no-run">Start a run from Agent setup.</p>
-          <div id="sim-progress"></div>
-        </section>
       </div>
+      <section class="sim-panel sim-goals-summary" aria-labelledby="sim-progress-title">
+        <header class="sim-section-head"><h2 id="sim-progress-title">Team goal progress</h2></header>
+        <p class="sim-muted sim-no-run" id="sim-no-run">Start a run from Agent setup.</p>
+        <div id="sim-progress"></div>
+      </section>
     </section>
   </main>
 </div>
