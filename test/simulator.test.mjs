@@ -78,6 +78,51 @@ test('exploration keeps moving forward and avoids recently attempted routes', ()
   const blocked = createExplorer(0);
   const targets = Array.from({ length: 5 }, () => blocked(origin, 'overworld'));
   assert.equal(new Set(targets.map(target => target.x + '/' + target.z)).size, targets.length);
+
+  const directed = createExplorer(270);
+  const east = directed(origin, 'overworld', 0);
+  assert.deepEqual(east, { x: 30, z: 0 });
+  assert.notDeepEqual(directed(origin, 'overworld', 0), east);
+  assert.deepEqual(directed(origin, 'the_nether', 0), east);
+});
+
+test('find accepts the hay bale alias and bounds scans to the requested range', async () => {
+  const options = [];
+  const bot = {
+    entity: { position: new Vec3(0, 64, 0) },
+    registry: { blocksByName: { hay_block: { id: 12 } } },
+    findBlocks(query) {
+      options.push(query);
+      return query.maxDistance > 32 ? [new Vec3(36, 64, 0)] : [];
+    },
+  };
+  const find = range => executeAction(bot, { action: 'find', item: 'minecraft:hay_bale', range }, {}, new AbortController().signal);
+  assert.equal(await find(), 'No hay_block within 32 blocks.');
+  assert.equal(await find(48), 'hay_block at (36, 64, 0)');
+  await find(1000);
+  assert.deepEqual(options.map(({ matching, maxDistance }) => [matching, maxDistance]), [[12, 32], [12, 48], [12, 48]]);
+});
+
+test('exploration retries a falsely resolved path, while move reports it as unreachable', async () => {
+  const goals = [];
+  let advance = true;
+  const bot = {
+    entity: { position: new Vec3(0, 64, 0) },
+    game: { dimension: 'overworld' },
+    pathfinder: {
+      setGoal(goal) { assert.equal(goal, null); },
+      async goto({ x, z }) {
+        goals.push({ x, z });
+        if (advance && goals.length === 2) bot.entity.position = new Vec3(x, 64, z);
+      },
+    },
+  };
+  const signal = new AbortController().signal;
+  assert.equal(await executeAction(bot, { action: 'explore', direction: 0 }, { exploreTarget: createExplorer() }, signal),
+    'Explored toward x 15, z 0.');
+  assert.deepEqual(goals, [{ x: 30, z: 0 }, { x: 15, z: 0 }]);
+  advance = false;
+  await assert.rejects(executeAction(bot, { action: 'move', x: 35, z: 0 }, {}, signal), /before reaching the target/);
 });
 
 test('checkpoint claims are exclusive, failed restores can retry, and saved runs contain no model credentials', async t => {
@@ -164,6 +209,12 @@ test('built-in agents eat bread and mine diamond ore when those are the goals', 
   assert.deepEqual(survivalDecision({}, { ...state, pendingGoals: ['bread'] }, [], 2), { action: 'eat', item: 'bread' });
   assert.deepEqual(survivalDecision({}, { ...state, pendingGoals: ['diamond'] }, [], 2),
     { action: 'mine', item: 'deepslate_diamond_ore' });
+  const crops = [
+    { name: 'wheat', position: [1, 64, 2], properties: { age: '3' } },
+    { name: 'wheat', position: [2, 64, 2], properties: { age: '7' } },
+  ];
+  assert.deepEqual(survivalDecision({}, { ...state, items: {}, blocks: crops, pendingGoals: ['bread'] }, [], 2),
+    { action: 'mine', item: 'wheat', x: 2, y: 64, z: 2 });
 });
 
 test('pause excludes elapsed time from PvP grace', () => {

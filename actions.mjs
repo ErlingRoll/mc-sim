@@ -5,6 +5,7 @@ import { surface } from './swimming.mjs';
 
 const { Vec3 } = vec3;
 const { GoalBlock, GoalLookAtBlock, GoalNear, GoalNearXZ, GoalGetToBlock } = pathfinder.goals;
+const hoeName = /_hoe$/;
 const faces = {
   up: new Vec3(0, 1, 0), down: new Vec3(0, -1, 0),
   east: new Vec3(1, 0, 0), west: new Vec3(-1, 0, 0),
@@ -13,12 +14,14 @@ const faces = {
 
 export const actionGuide = [
   'Each step is a JSON object with an action and the applicable fields below. Use exact Minecraft item/block names without the namespace.',
-  'explore — optional direction in degrees, 0 east and 90 south, or leave blank for a new direction',
+  'explore — optional preferred direction in degrees (0 east, 90 south, 180 west, 270 north). Turns away from recently attempted routes.',
   'move — x, z, and optionally y (aim near a location, within 64 blocks per action)',
-  'find — item (block name), reports nearby locations',
+  'find — item (block name), optional range in blocks (default 32, up to 48), searches only loaded terrain. Hay bales use hay_block.',
   'mine — item (block name), or precise x, y, z (moves to it and uses the best tool on hand)',
   'craft — item, optional count (number of recipe executions, up to 8); uses a nearby crafting table when needed',
   'place — item, x, y, z for the supporting block, face (up/down/east/west/north/south); omit coordinates to place nearby',
+  'till — x, y, z of a dirt or grass_block with air above. Uses a hoe from inventory.',
+  'plant — item wheat_seeds and x, y, z of empty farmland. Crops grow naturally; use bone_meal on wheat if you have it.',
   'smelt — item, fuel, optional count (up to 4), using a nearby furnace',
   'equip — item, optional slot (hand, off-hand, head, torso, legs, feet)',
   'eat — optionally item; defaults to available food',
@@ -52,6 +55,11 @@ function itemInInventory(bot, name) {
   const item = bot.inventory.items().find(stack => stack.name === name);
   if (!item) throw new Error('No ' + name + ' in inventory.');
   return item;
+}
+
+function blockName(item) {
+  const name = typeof item === 'string' ? item.replace(/^minecraft:/, '') : item;
+  return name === 'hay_bale' ? 'hay_block' : name;
 }
 
 function namedBlock(bot, item, maxDistance = 28) {
@@ -110,6 +118,22 @@ async function collectDrop(bot, entity, walk, signal) {
   }
 }
 
+async function collectWheat(bot, position, before, walk, signal) {
+  const wheatCount = () => bot.inventory.count(bot.registry.itemsByName.wheat.id, null);
+  const deadline = performance.now() + 1500;
+  while (wheatCount() <= before && performance.now() < deadline) {
+    signal.throwIfAborted();
+    const drop = nearbyEntities(bot).find(entity => entity.name === 'item' &&
+      entity.position.distanceTo(position) < 3 && entity.getDroppedItem?.()?.name === 'wheat');
+    if (drop) {
+      await collectDrop(bot, drop, walk, signal);
+      return;
+    }
+    await delay(50, undefined, { signal });
+  }
+  if (wheatCount() <= before) throw new Error('Mined wheat, but Minecraft did not confirm pickup.');
+}
+
 export function stopControls(bot) {
   bot.pathfinder?.setGoal(null);
   bot.clearControlStates?.();
@@ -125,6 +149,19 @@ export async function executeAction(bot, action, context, signal) {
     signal.throwIfAborted();
     await bot.pathfinder.goto(goal);
     signal.throwIfAborted();
+  };
+  const travel = async goal => {
+    try {
+      await walk(goal);
+      if (!goal.isEnd(bot.entity.position.floored())) {
+        const error = new Error('Path ended before reaching the target.');
+        error.name = 'NoPath';
+        throw error;
+      }
+    } catch (error) {
+      if (!signal.aborted) bot.pathfinder.setGoal(null);
+      throw error;
+    }
   };
   const reach = async block => {
     if (!block) throw new Error('No matching block nearby.');
@@ -146,6 +183,17 @@ export async function executeAction(bot, action, context, signal) {
     signal.throwIfAborted();
   };
   const selectEntity = id => nearbyEntities(bot).find(entity => entity.id === id);
+  const confirmBlock = async (position, name) => {
+    const timeout = AbortSignal.any([signal, AbortSignal.timeout(2000)]);
+    while (bot.blockAt(position)?.name !== name) {
+      if (timeout.aborted) {
+        signal.throwIfAborted();
+        throw new Error('Minecraft did not confirm ' + name + ' at ' + position + '.');
+      }
+      await delay(50, undefined, { signal });
+    }
+    signal.throwIfAborted();
+  };
   signal.throwIfAborted();
 
   switch (type) {
@@ -153,41 +201,74 @@ export async function executeAction(bot, action, context, signal) {
       await delay(750, undefined, { signal });
       return 'Waited.';
     case 'explore': {
-      let target;
-      if (Number.isFinite(action.direction)) {
-        const angle = action.direction * Math.PI / 180;
-        const distance = 10 + Math.random() * 8;
-        target = { x: Math.floor(x + Math.cos(angle) * distance), z: Math.floor(z + Math.sin(angle) * distance) };
-      } else {
-        target = context.exploreTarget(bot.entity.position, bot.game.dimension);
+      const chooseTarget = short => context.exploreTarget(bot.entity.position, bot.game.dimension, action.direction, short);
+      let target = chooseTarget(bot.entity.isInWater);
+      const go = () => travel(new GoalNearXZ(target.x, target.z, 3));
+      try {
+        await go();
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!['NoPath', 'Timeout'].includes(error.name)) throw error;
+        target = chooseTarget(true);
+        await go();
       }
-      await walk(new GoalNearXZ(target.x, target.z, 3));
       return 'Explored toward x ' + target.x + ', z ' + target.z + '.';
     }
     case 'move': {
       const pos = coordinates(bot, { ...action, y: action.y ?? y });
-      await walk(action.y === undefined ? new GoalNearXZ(pos.x, pos.z, 1) : new GoalNear(pos.x, pos.y, pos.z, 1));
+      await travel(action.y === undefined ? new GoalNearXZ(pos.x, pos.z, 1) : new GoalNear(pos.x, pos.y, pos.z, 1));
       return 'Reached ' + pos.toString() + '.';
     }
     case 'find': {
-      const id = bot.registry.blocksByName[item]?.id;
+      const name = blockName(item);
+      const id = bot.registry.blocksByName[name]?.id;
       if (!Number.isInteger(id)) throw new Error('Unknown block.');
-      const blocks = bot.findBlocks({ matching: id, maxDistance: 32, count: 6 });
-      return blocks.length ? item + ' at ' + blocks.map(pos => pos.toString()).join(', ') : 'No ' + item + ' within 32 blocks.';
+      const range = Number.isInteger(action.range) ? count(action.range, 48) : 32;
+      const blocks = bot.findBlocks({ matching: id, maxDistance: range, count: 6 });
+      return blocks.length ? name + ' at ' + blocks.map(pos => pos.toString()).join(', ') : 'No ' + name + ' within ' + range + ' blocks.';
     }
     case 'mine': {
-      const target = action.x !== undefined ? bot.blockAt(coordinates(bot, action)) : namedBlock(bot, item);
+      const target = action.x !== undefined ? bot.blockAt(coordinates(bot, action)) : namedBlock(bot, blockName(item));
       const block = await reach(target);
       if (!block || !bot.canDigBlock(block)) throw new Error('Cannot mine that block.');
       const tool = bot.pathfinder.bestHarvestTool(block);
       if (tool) await equip(tool.name);
       if (!block.canHarvest(bot.heldItem?.type)) throw new Error('That block needs a better tool.');
+      const ripeWheat = block.name === 'wheat' && Number(block.getProperties().age) === 7;
+      const wheatBefore = ripeWheat ? bot.inventory.count(bot.registry.itemsByName.wheat.id, null) : null;
       await bot.dig(block);
+      if (ripeWheat) {
+        await collectWheat(bot, block.position, wheatBefore, walk, signal);
+        return 'Mined and collected wheat.';
+      }
       const drop = nearbyEntities(bot).find(entity => entity.name === 'item' && entity.position.distanceTo(block.position) < 2);
       if (drop && drop.position.distanceTo(bot.entity.position) > 1.25) {
         await walk(new GoalNear(drop.position.x, drop.position.y, drop.position.z, 1));
       }
       return 'Mined ' + block.name + '.';
+    }
+    case 'till': {
+      const block = await reach(bot.blockAt(coordinates(bot, action)));
+      if (block?.name === 'farmland') return 'Already farmland.';
+      if (!['dirt', 'grass_block'].includes(block?.name) || bot.blockAt(block.position.offset(0, 1, 0))?.name !== 'air') {
+        throw new Error('Choose a dirt or grass block with air above it.');
+      }
+      const hoe = bot.inventory.items().find(stack => hoeName.test(stack.name));
+      if (!hoe) throw new Error('A hoe is needed to till soil.');
+      await equip(hoe.name);
+      await bot.activateBlock(block, faces.up);
+      await confirmBlock(block.position, 'farmland');
+      return 'Tilled farmland at ' + block.position + '.';
+    }
+    case 'plant': {
+      if (item !== 'wheat_seeds') throw new Error('Choose wheat_seeds for planting.');
+      const block = await reach(bot.blockAt(coordinates(bot, action)));
+      const crop = block?.position.offset(0, 1, 0);
+      if (block?.name !== 'farmland' || bot.blockAt(crop)?.name !== 'air') throw new Error('Choose empty farmland.');
+      await equip(item);
+      await bot.activateBlock(block, faces.up);
+      await confirmBlock(crop, 'wheat');
+      return 'Planted wheat at ' + crop + '.';
     }
     case 'craft': {
       const id = bot.registry.itemsByName[item]?.id;

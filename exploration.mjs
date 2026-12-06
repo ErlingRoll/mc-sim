@@ -13,14 +13,17 @@ export function createExplorer(initialHeading = Math.random() * 360, saved) {
     if (recent.size > historyLimit) recent.delete(recent.keys().next().value);
   };
 
-  const explore = ({ x, z }, dimension) => {
+  const explore = ({ x, z }, dimension, direction, short = false) => {
+    const directed = Number.isFinite(direction);
+    const preferred = directed ? direction % 360 : heading;
+    const distances = directed ? (short ? [15, 9] : [30, 15, 9]) : (short ? [9] : [16, 9]);
     step++;
     const origin = key(dimension, x, z);
     remember(origin, 2);
     let best;
-    for (const distance of [16, 9]) {
+    for (const [rank, distance] of distances.entries()) {
       for (const offset of offsets) {
-        const bearing = heading + offset;
+        const bearing = preferred + offset;
         const radians = bearing * Math.PI / 180;
         const targetX = Math.floor(x + Math.cos(radians) * distance);
         const targetZ = Math.floor(z + Math.sin(radians) * distance);
@@ -28,7 +31,7 @@ export function createExplorer(initialHeading = Math.random() * 360, saved) {
         if (cell === origin) continue;
         const previous = recent.get(cell);
         const revisit = previous ? previous.strength * Math.max(1, 25 - (step - previous.step)) : 0;
-        const score = revisit + Math.abs(offset) / 30 + (distance === 9 ? 1 : 0);
+        const score = revisit + Math.abs(offset) / 30 + rank;
         if (!best || score < best.score) best = { x: targetX, z: targetZ, cell, bearing, score };
       }
     }

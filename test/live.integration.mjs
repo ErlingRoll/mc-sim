@@ -205,10 +205,23 @@ test('vanilla server enforces grace and reports actual chat, plans, health and g
 
 test('Minecraft confirms bread eaten and enemy kills separately from inventory and friendly deaths', { timeout: 240_000 }, async t => {
   await checkSetup();
-  const fixture = createServer((request, response) => {
-    request.resume();
+  let nextPlan;
+  let lastCedarObservation;
+  const fixture = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const { messages } = JSON.parse(Buffer.concat(chunks));
+    const state = JSON.parse(messages.at(-1).content);
+    let plan = { action: 'wait' };
+    if (state.name === 'Cedar') {
+      lastCedarObservation = state;
+      if (nextPlan) {
+        plan = nextPlan;
+        nextPlan = undefined;
+      }
+    }
     response.setHeader('content-type', 'application/json');
-    response.end(JSON.stringify({ choices: [{ message: { content: '{"action":"wait"}' } }] }));
+    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(plan) } }] }));
   });
   fixture.listen(0, '127.0.0.1');
   await once(fixture, 'listening');
@@ -236,18 +249,49 @@ test('Minecraft confirms bread eaten and enemy kills separately from inventory a
     'gamerule doMobSpawning false',
     'execute at SimAgent1 run fill ~-5 180 ~-5 ~5 180 ~5 minecraft:stone',
     'execute at SimAgent1 run tp SimAgent1 ~ 181 ~',
-    'execute at SimAgent1 run tp SimAgent2 ~1 ~ ~',
-    'execute at SimAgent1 run tp SimAgent3 ~2 ~ ~',
+    'execute at SimAgent1 run tp SimAgent2 ~-4 ~ ~-4',
+    'execute at SimAgent1 run tp SimAgent3 ~4 ~ ~-4',
     'give SimAgent1 minecraft:diamond',
-    'give SimAgent1 minecraft:bread',
+    'give SimAgent1 minecraft:wheat_seeds 3',
+    'give SimAgent1 minecraft:oak_planks 2',
+    'give SimAgent1 minecraft:stick 2',
+    'give SimAgent1 minecraft:bone_meal 12',
+    'execute at SimAgent1 run fill ~-1 180 ~2 ~1 180 ~2 minecraft:dirt',
+    'execute at SimAgent1 run setblock ~ 180 ~3 minecraft:water',
+    'execute at SimAgent1 run setblock ~-2 181 ~ minecraft:crafting_table',
     'effect give SimAgent1 minecraft:hunger 6 99 true',
   ]);
   await until(() => progress().diamond && cedar.food <= 15, 'diamond detected and hunger available');
   assert.equal(progress().diamond.agent, 'Cedar');
   assert.equal(progress().bread, undefined);
   await run.minecraft.batch(['effect clear SimAgent1 minecraft:hunger']);
-  await cedar.equip(cedar.inventory.items().find(item => item.name === 'bread'), 'hand');
-  await cedar.consume();
+  nextPlan = { action: 'find', item: 'hay_bale', range: 48 };
+  await until(() => lastCedarObservation?.previous.some(step =>
+    step.status === 'no_match' && step.result === 'No hay_block within 48 blocks.'), 'empty hay scan');
+
+  const center = cedar.entity.position.floored();
+  const soil = [-1, 0, 1].map(dx => center.offset(dx, -1, 2));
+  const crops = soil.map(block => block.offset(0, 1, 0));
+  const at = (action, { x, y, z }, item) => ({ action, x, y, z, item });
+  nextPlan = { steps: [{ action: 'craft', item: 'wooden_hoe' }, ...soil.map(pos => at('till', pos))] };
+  await until(() => soil.every(pos => cedar.blockAt(pos)?.name === 'farmland'), 'hoe turns dirt into farmland');
+  nextPlan = { steps: soil.map(pos => at('plant', pos, 'wheat_seeds')) };
+  await until(() => crops.every(pos => cedar.blockAt(pos)?.name === 'wheat'), 'Minecraft confirms planted wheat');
+  for (const crop of crops) {
+    const cropAge = () => Number(cedar.blockAt(crop)?.getProperties().age);
+    for (let age = cropAge(); age < 7; age = cropAge()) {
+      nextPlan = at('use', crop, 'bone_meal');
+      await until(() => cropAge() > age, 'bone meal grows wheat');
+    }
+    assert.equal(cropAge(), 7);
+  }
+  nextPlan = { steps: crops.map(pos => at('mine', pos, 'wheat')) };
+  const wheatType = cedar.registry.itemsByName.wheat.id;
+  await until(() => cedar.inventory.count(wheatType, null) >= 3, 'Cedar collects three wheat from the crop', 25_000);
+  nextPlan = { action: 'craft', item: 'bread' };
+  await until(() => cedar.inventory.items().some(item => item.name === 'bread'), 'bread crafted at table');
+  assert.equal(progress().bread, undefined);
+  nextPlan = { action: 'eat', item: 'bread' };
   await until(() => progress().bread, 'bread consumption goal');
   assert.equal(progress().bread.agent, 'Cedar');
 
@@ -262,17 +306,26 @@ test('Minecraft confirms bread eaten and enemy kills separately from inventory a
   assert.equal(progress().enemy_kill, undefined);
 
   await until(() => brook.isAlive && brook.health > 0, 'rival respawned');
+  const arena = center.offset(0.5, 0, 0.5);
+  const rival = arena.offset(2, 0, 0);
   await run.minecraft.batch([
-    'execute at SimAgent1 run tp SimAgent3 ~2 ~ ~',
+    `tp SimAgent1 ${arena.x} ${arena.y} ${arena.z}`,
+    `tp SimAgent3 ${rival.x} ${rival.y} ${rival.z}`,
     'attribute SimAgent1 minecraft:attack_damage base set 30',
   ]);
-  await until(() => cedar.players.SimAgent3?.entity?.position.y === 181, 'rival within melee range');
+  await until(() => cedar.entity.position.distanceTo(arena) < 0.5 &&
+    cedar.players.SimAgent3?.entity?.position.distanceTo(rival) < 0.5, 'rival within melee range');
   const rivalDeath = once(brook, 'death', { signal: AbortSignal.timeout(10_000) });
   cedar.attack(cedar.players.SimAgent3.entity);
   await rivalDeath;
   await until(() => progress().enemy_kill, 'enemy kill goal');
   assert.equal(progress().enemy_kill.agent, 'Cedar');
   assert.deepEqual(run.snapshot().teams[1].progress, {});
+  await run.exclusive(() => run.finish('stopped'));
+  const events = (await readFile(join(run.dir, 'events.ndjson'), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.ok(events.some(event => event.type === 'agent-action' && event.action.action === 'find' &&
+    event.action.range === 48 && event.status === 'no_match'));
+  assert.equal(events.filter(event => event.type === 'agent-action' && event.result === 'Mined and collected wheat.').length, 3);
 });
 
 test('Minecraft confirms a supply handoff and interrupts planning when air runs low', { timeout: 120_000 }, async t => {

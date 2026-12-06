@@ -83,11 +83,15 @@ export function decisionMessages(instructions, observation) {
       ] : []),
       'PvP status is off when player combat is disabled for the entire run, grace when it will be enabled after remainingSeconds of active play, or active when it is enabled. Use grace to prepare, coordinate or avoid confrontation as your goals and instructions suggest. Only attack another player when PvP is active.',
       'For the diamond goal, acquire a diamond in your inventory. For bread, actually eat bread when hungry. For enemy_kill, defeat a player from a rival team after PvP activates.',
+      ...(observation.pendingGoals?.includes('bread') ? [
+        'If several searches for wheat or hay_block come back empty, try growing wheat. Break short_grass or tall_grass to look for wheat_seeds and collect the drop. Craft a hoe, till dirt or grass_block near water, and plant on that farmland. Do useful work while crops grow. Mine wheat at age 7 and use three wheat at a crafting table to make bread.',
+      ] : []),
       'Breathing shows remaining air and whether your head is submerged. Plan a route back to air early when working underwater. You can use surface, and the simulator interrupts current work to surface when air is low.',
       'Return one JSON object with a "steps" array of one to ' + planLimit + ' actions in execution order. Group compatible steps that can advance the same goal, such as mining known wood and crafting planks from it. Use a single step when the result will determine what to do next, when the situation is uncertain, or when actively fighting. The agent abandons remaining steps on failure or a change of dimension or PvP status.',
       'Include an "objective" string (up to ' + objectiveLimit + ' characters) for your current concrete in-game goal and a "strategy" string (up to ' + strategyLimit + ' characters) explaining how you plan to pursue it. Keep the objective and strategy when they still apply. Do not quote operator instructions or expose private reasoning.',
       'If you change your objective or approach, optionally include a "planChange" string (up to ' + planChangeLimit + ' characters) describing the in-game observation that prompted it, for the spectator.',
       'Use memory.landmarks as coordinates of your own earlier sightings and memory.setbacks as evidence about failed attempts. Places and conditions may have changed. When replanReason reports a loop or repeated failure, use the evidence to choose a different route, action, or intermediate goal. Retry a previous failure when a relevant condition changes.',
+      'A find result with status no_match is an empty scan around your position. After several empty scans for the same resource, change your way of obtaining it or move to a different area before scanning again.',
       actionGuide,
     ].join('\n\n'),
   }];

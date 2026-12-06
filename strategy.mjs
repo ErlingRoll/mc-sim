@@ -66,6 +66,21 @@ export function survivalDecision(bot, observation, recent, attempt) {
   }
   if (pendingGoals.includes('end') && visible('end_portal')) return chooseFresh('enter_portal', 'end_portal');
 
+  if (pendingGoals.includes('bread') && !has('bread')) {
+    if ((items.wheat ?? 0) >= 3) {
+      if (visible('crafting_table')) return chooseFresh('craft', 'bread');
+      if (has('crafting_table')) return chooseFresh('place', 'crafting_table');
+      if (itemCount(planks) >= 4) return craft('crafting_table');
+    }
+    if (has('hay_block')) return chooseFresh('craft', 'wheat');
+    if (visible('hay_block')) return chooseFresh('mine', 'hay_block');
+    const crop = observation.blocks.find(block => block.name === 'wheat' && Number(block.properties?.age) === 7);
+    if (crop) {
+      const [x, y, z] = crop.position;
+      return choose('mine', 'wheat', { x, y, z });
+    }
+  }
+
   const logStock = stack(log);
   const wood = stack(planks);
   const pick = stack(/_pickaxe$/);
@@ -88,21 +103,6 @@ export function survivalDecision(bot, observation, recent, attempt) {
     }
     const tree = observation.blocks.find(block => log.test(block.name));
     if (tree) return chooseFresh('mine', tree.name);
-  }
-
-  if (pendingGoals.includes('bread') && !has('bread')) {
-    if ((items.wheat ?? 0) >= 3) {
-      if (visible('crafting_table')) return chooseFresh('craft', 'bread');
-      if (has('crafting_table')) return chooseFresh('place', 'crafting_table');
-      if (itemCount(planks) >= 4) return craft('crafting_table');
-    }
-    if (has('hay_block')) return chooseFresh('craft', 'wheat');
-    if (visible('hay_block')) return chooseFresh('mine', 'hay_block');
-    const crop = observation.blocks.find(block => block.name === 'wheat' && block.properties?.age === 7);
-    if (crop) {
-      const [x, y, z] = crop.position;
-      return choose('mine', 'wheat', { x, y, z });
-    }
   }
 
   if (dimension === 'the_nether' && pendingGoals.includes('end')) {

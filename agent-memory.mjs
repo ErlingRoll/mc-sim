@@ -1,6 +1,10 @@
 const travelActions = new Set(['explore', 'move']);
 const rememberedBlocks = /(?:_ore$|portal|^obsidian$|^lava$|^chest$|^furnace$|^crafting_table$)/;
 
+export function isSearchMiss(action, result) {
+  return action.action === 'find' && result.startsWith('No ');
+}
+
 function remember(map, key, value, limit) {
   map.delete(key);
   map.set(key, value);
@@ -57,7 +61,7 @@ export class AgentMemory {
     const samePlace = Math.hypot(...after.position.map((value, index) => value - before.position[index])) < 1;
     const inventoryChanged = before.inventory !== after.inventory;
     const key = [before.dimension, area(before.position), label].join('/');
-    const noResult = action.action === 'find' && result.startsWith('No ');
+    const noResult = isSearchMiss(action, result);
     const stalled = travelling && (samePlace || result === 'Movement stalled.');
 
     if (travelling && !inventoryChanged) {

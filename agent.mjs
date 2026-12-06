@@ -7,7 +7,7 @@ import { executeAction, inventory, nearbyEntities, stopControls } from './action
 import { modelDecision } from './model.mjs';
 import { survivalDecision } from './strategy.mjs';
 import { createExplorer } from './exploration.mjs';
-import { AgentMemory } from './agent-memory.mjs';
+import { AgentMemory, isSearchMiss } from './agent-memory.mjs';
 import { goalFlags } from './config.mjs';
 import { breathing, lowAir, needsAir, watchAir } from './swimming.mjs';
 
@@ -17,7 +17,7 @@ const point = position => position.toArray().map(value => Math.round(value * 10)
 const landmarkIds = new WeakMap();
 const planFinished = 'Previous plan finished.';
 const resumed = 'Play resumed after an interruption.';
-const actionFields = ['action', 'item', 'count', 'x', 'y', 'z', 'direction', 'entity', 'fuel', 'face', 'slot', 'channel'];
+const actionFields = ['action', 'item', 'count', 'range', 'x', 'y', 'z', 'direction', 'entity', 'fuel', 'face', 'slot', 'channel'];
 
 function loggedAction(action) {
   return Object.fromEntries(actionFields.flatMap(field => {
@@ -200,11 +200,13 @@ async function runAction(bot, action, context, phaseSignal, attempt, step) {
     result = error.message || 'Action interrupted.';
   }
   result = result.slice(0, 240);
+  const status = phaseSignal.aborted || result === lowAir.message ? 'interrupted' :
+    !success ? 'failed' : isSearchMiss(action, result) ? 'no_match' : 'succeeded';
   context.record('agent-action', {
     attempt, step, action: loggedAction(action), durationMs: Math.round(performance.now() - started),
-    status: phaseSignal.aborted || result === lowAir.message ? 'interrupted' : success ? 'succeeded' : 'failed', result,
+    status, result,
   });
-  return { success, result };
+  return { success, result, status };
 }
 
 export async function controlAgent(bot, agent, context, model, stopSignal) {
@@ -219,9 +221,9 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
   const actionContext = { ...context, exploreTarget };
   agent.checkpointPlanner = () => ({ recent, memory: memory.checkpoint(), modelStrategy, modelObjective, attempt,
     exploration: exploreTarget.checkpoint() });
-  const rememberAction = (action, result, success) => {
+  const rememberAction = (action, { result, success, status }) => {
     agent.detail = result;
-    recent.push({ action: action.action, item: action.item, result, success });
+    recent.push({ action: action.action, item: action.item, result, success, status });
     if (recent.length > 10) recent.shift();
   };
   while (!stopSignal.aborted && agent.connected) {
@@ -236,8 +238,9 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
       agent.action = 'Surfacing';
       agent.replanReason = lowAir.message;
       context.record('agent-plan', { attempt, source: 'emergency', reason: lowAir.message, steps: [action] });
-      const { success, result } = await runAction(bot, action, actionContext, phaseSignal, attempt, 1);
-      if (!phaseSignal.aborted) rememberAction(action, result, success);
+      const outcome = await runAction(bot, action, actionContext, phaseSignal, attempt, 1);
+      if (!phaseSignal.aborted) rememberAction(action, outcome);
+      const { success, result } = outcome;
       reason = phaseSignal.aborted ? resumed : success ? 'Recovered air after surfacing.' : 'Surfacing failed. ' + result;
       continue;
     }
@@ -324,12 +327,13 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
       const before = progress(bot);
       agent.action = [action.action.replaceAll('_', ' '), action.item].filter(value => typeof value === 'string').join(' ').slice(0, 100);
       if (!agent.detail.startsWith('Model unavailable:') || agent.instructions || !model) agent.detail = '';
-      const { success, result } = await runAction(bot, action, actionContext, phaseSignal, attempt, index + 1);
+      const outcome = await runAction(bot, action, actionContext, phaseSignal, attempt, index + 1);
+      const { success, result } = outcome;
       if (phaseSignal.aborted) {
         reason = resumed;
         break;
       }
-      rememberAction(action, result, success);
+      rememberAction(action, outcome);
       const stuck = result !== lowAir.message && bot.isAlive && bot.entity && memory.record(action, before, progress(bot), result, success);
       const nextReason = interruption() || (result === lowAir.message && result) || stuck || (!success && 'Action failed. ' + result);
       if (nextReason) {
