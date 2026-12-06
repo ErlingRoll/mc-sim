@@ -46,7 +46,7 @@ export async function selectController(selection, configured, openAI) {
       if (!configured) throw new Error('Configure a model server in the launcher first.');
       return configured;
     case 'openai':
-      if (!openAI) throw new Error('Set MC_SIM_OPENAI_API_KEY in the launcher to use OpenAI models.');
+      if (!openAI) throw new Error('Add MC_SIM_OPENAI_API_KEY to .env and restart the launcher to use OpenAI models.');
       return openAI.select(selection.model);
     default:
       throw new Error('Choose a valid agent controller.');

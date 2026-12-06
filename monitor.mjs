@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { parseArgs } from 'node:util';
+import { parseArgs, parseEnv } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { createCameras } from './camera.mjs';
 import { defaults, goalFlags, limits, readConfig, wholeNumber } from './config.mjs';
@@ -98,7 +98,7 @@ export async function launchDashboard({
     }
     const action = path.slice('/api/'.length);
     if (action === 'openai-models') {
-      if (!openAI) return json(response, 409, { error: 'Set MC_SIM_OPENAI_API_KEY in the launcher to list OpenAI models.' });
+      if (!openAI) return json(response, 409, { error: 'Add MC_SIM_OPENAI_API_KEY to .env and restart the launcher to list OpenAI models.' });
       try {
         return json(response, 200, { models: await openAI.list() });
       } catch (error) {
@@ -179,12 +179,17 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     },
   });
   try {
+    const localSettings = await readFile(new URL('./.env', import.meta.url), 'utf8').catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return '';
+    });
+    const modelEnvironment = { ...parseEnv(localSettings), ...process.env };
     const app = await launchDashboard({
       port: wholeNumber(Number(values.port), 'Browser port', 1024, 65535),
       minecraftPort: wholeNumber(Number(values['minecraft-port']), 'Minecraft port', 1024, 65535),
       stateDir: resolve(values['state-dir']),
-      model: modelFromEnvironment(),
-      openAI: openAIFromEnvironment(),
+      model: modelFromEnvironment(modelEnvironment),
+      openAI: openAIFromEnvironment(modelEnvironment),
     });
     console.log('Minecraft Control Room: ' + app.origin);
     const close = () => app.close().catch(error => { console.error(error); process.exitCode = 1; });

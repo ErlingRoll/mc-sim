@@ -34,7 +34,13 @@ At each decision, agents see whether PvP is off for the run, active, or still in
 
 ### Select an OpenAI model
 
-Set `MC_SIM_OPENAI_API_KEY` in the launcher environment. The standard `OPENAI_API_KEY` also works. From PowerShell 7:
+Save your key in a `.env` file next to `package.json`. Git ignores this local file.
+
+```dotenv
+MC_SIM_OPENAI_API_KEY=your-key-here
+```
+
+Restart the launcher after saving the file. You can also set the key in the launcher environment, which takes precedence over the file for the same variable. The standard `OPENAI_API_KEY` also works. From PowerShell 7:
 
 ```powershell
 $env:MC_SIM_OPENAI_API_KEY = Read-Host -MaskInput 'OpenAI API key'

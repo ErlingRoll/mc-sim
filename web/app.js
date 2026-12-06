@@ -108,7 +108,7 @@ function syncSetup() {
   openAIModel.disabled = !openAIModels?.length || loadingModels;
   let modelNote = '';
   if (openAISelected) {
-    if (!state.openAIReady) modelNote = 'Set MC_SIM_OPENAI_API_KEY and restart the launcher to connect OpenAI.';
+    if (!state.openAIReady) modelNote = 'Add MC_SIM_OPENAI_API_KEY to .env and restart the launcher to connect OpenAI.';
     else if (loadingModels) modelNote = 'Loading OpenAI models…';
     else if (modelsError) modelNote = modelsError;
     else if (openAIModels?.length === 0) modelNote = 'No supported text models are available for this API key.';
