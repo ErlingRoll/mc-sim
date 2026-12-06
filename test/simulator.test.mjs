@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { EventEmitter } from 'node:events';
+import vec3 from 'vec3';
 import { defaults, minecraftSeed, readConfig } from '../config.mjs';
 import { decisionMessages, modelDecision, modelFromEnvironment, openAIFromEnvironment, selectController } from '../model.mjs';
 import { ActiveClock, Run, observedGoals } from '../run.mjs';
@@ -7,8 +9,59 @@ import { survivalDecision } from '../strategy.mjs';
 import { createExplorer } from '../exploration.mjs';
 import { OpenAIRate } from '../openai-rate.mjs';
 import { AgentMemory } from '../agent-memory.mjs';
+import { executeAction } from '../actions.mjs';
+import { lowAir, watchAir } from '../swimming.mjs';
 
 const config = () => structuredClone(defaults);
+const { Vec3 } = vec3;
+
+test('craft checks ingredient counts in recipe executions before looking for a table', async () => {
+  const recipe = { requiresTable: false, result: { count: 4 }, delta: [{ id: 2, metadata: null, count: -1 }, { id: 1, count: 4 }] };
+  const crafted = [];
+  const bot = {
+    entity: { position: new Vec3(0, 64, 0) }, registry: { itemsByName: { spruce_planks: { id: 1 } } },
+    inventory: { count: type => Number(type === 2) }, recipesAll: () => [recipe],
+    findBlock() { assert.fail('An inventory recipe should not look for a table.'); },
+    async craft(...args) { crafted.push(args); },
+  };
+  const signal = new AbortController().signal;
+  await assert.rejects(executeAction(bot, { action: 'craft', item: 'spruce_planks', count: 4 }, {}, signal), /Missing ingredients for 4 craft/);
+  assert.equal(await executeAction(bot, { action: 'craft', item: 'spruce_planks' }, {}, signal), 'Crafted 4 spruce_planks.');
+  assert.deepEqual(crafted, [[recipe, 1, null]]);
+});
+
+test('collect requires a server pickup by that agent', async () => {
+  const bot = new EventEmitter();
+  const entity = { id: 12, name: 'item', position: new Vec3(4, 64, 0), getDroppedItem: () => ({ name: 'spruce_planks' }) };
+  bot.entity = { id: 3, position: new Vec3(0, 64, 0) };
+  bot.entities = { 12: entity };
+  const collect = signal => executeAction(bot, { action: 'collect', entity: 12 }, {}, signal);
+  let player;
+  bot.pathfinder = {
+    setGoal() {},
+    async goto() { if (player) bot.emit('playerCollect', player, entity); },
+  };
+  await assert.rejects(collect(AbortSignal.timeout(100)), error => error.cause?.name === 'TimeoutError');
+  player = { id: 99 };
+  await assert.rejects(collect(new AbortController().signal), /Another player picked up/);
+  player = bot.entity;
+  assert.equal(await collect(new AbortController().signal), 'Picked up spruce_planks.');
+  assert.equal(bot.listenerCount('playerCollect'), 0);
+});
+
+test('the low-air signal interrupts underwater work and detaches its listener', () => {
+  const bot = new EventEmitter();
+  bot.entity = { position: new Vec3(0, 64, 0), isInWater: true };
+  bot.blockAt = () => ({ name: 'water' });
+  bot.oxygenLevel = 20;
+  const watched = watchAir(bot, new AbortController().signal);
+  assert.equal(watched.signal.aborted, false);
+  bot.oxygenLevel = 8;
+  bot.emit('breath');
+  assert.equal(watched.signal.reason, lowAir);
+  watched.close();
+  assert.equal(bot.listenerCount('breath'), 0);
+});
 
 test('exploration keeps moving forward and avoids recently attempted routes', () => {
   const explore = createExplorer(0);

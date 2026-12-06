@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import pathfinder from 'mineflayer-pathfinder';
 import vec3 from 'vec3';
+import { surface } from './swimming.mjs';
 
 const { Vec3 } = vec3;
 const { GoalBlock, GoalLookAtBlock, GoalNear, GoalNearXZ, GoalGetToBlock } = pathfinder.goals;
@@ -22,7 +23,9 @@ export const actionGuide = [
   'equip — item, optional slot (hand, off-hand, head, torso, legs, feet)',
   'eat — optionally item; defaults to available food',
   'attack — entity ID from nearby entities (players require active PvP)',
-  'collect — entity ID of a dropped item, or omit to collect nearest',
+  'collect — entity ID of a dropped item, or omit to collect nearest; verifies pickup',
+  'drop — item and optional count (default 1), tosses into the world where anyone nearby can collect it',
+  'surface — swim up to breathe when underwater',
   'use — optional item and optional x,y,z (right-click item or use it on block)',
   'track_eye — throw an Eye of Ender and estimate its heading toward a stronghold',
   'enter_portal — optional item, either nether_portal or end_portal',
@@ -66,6 +69,45 @@ function coordinates(bot, { x, y, z }, max = 64) {
 
 function count(value, max) {
   return Number.isInteger(value) ? Math.min(max, Math.max(value, 1)) : 1;
+}
+
+function canCraft(bot, recipe, amount) {
+  return recipe.delta.every(({ id, metadata, count }) => count >= 0 || bot.inventory.count(id, metadata) >= -count * amount);
+}
+
+async function collectDrop(bot, entity, walk, signal) {
+  const item = entity.getDroppedItem?.();
+  const ownId = bot.entity.id;
+  let collector;
+  let walking = false;
+  const onPickup = (player, collected) => {
+    if (collected.id !== entity.id) return;
+    collector = player.id;
+    if (walking) bot.pathfinder.setGoal(null);
+  };
+  bot.on('playerCollect', onPickup);
+  try {
+    if (bot.entity.position.distanceTo(entity.position) > 0.8) {
+      walking = true;
+      try {
+        const { x, y, z } = entity.position;
+        await walk(new GoalBlock(Math.floor(x), Math.floor(y), Math.floor(z)));
+      } catch (error) {
+        if (collector === undefined) throw error;
+      } finally {
+        walking = false;
+      }
+    }
+    // Minecraft starts some drops with a pickup delay. Wait for the server's collection packet.
+    const deadline = performance.now() + 2500;
+    while (collector === undefined && performance.now() < deadline) await delay(50, undefined, { signal });
+    signal.throwIfAborted();
+    if (collector === ownId) return item ? 'Picked up ' + item.name + '.' : 'Picked up the dropped item.';
+    if (collector !== undefined) throw new Error('Another player picked up that item.');
+    throw new Error('Reached the item, but Minecraft did not confirm pickup.');
+  } finally {
+    bot.off('playerCollect', onPickup);
+  }
 }
 
 export function stopControls(bot) {
@@ -151,12 +193,20 @@ export async function executeAction(bot, action, context, signal) {
       const id = bot.registry.itemsByName[item]?.id;
       if (!Number.isInteger(id)) throw new Error('Unknown recipe item.');
       const amount = count(action.count, 8);
-      const handRecipe = bot.recipesFor(id, null, amount, null)[0];
-      const table = handRecipe ? null : await reach(namedBlock(bot, 'crafting_table', 12));
-      const recipe = handRecipe ?? bot.recipesFor(id, null, amount, table)[0];
-      if (!recipe) throw new Error('Missing ingredients for ' + item + '.');
+      const recipes = bot.recipesAll(id, null, true);
+      const available = recipes.filter(recipe => canCraft(bot, recipe, amount));
+      const recipe = available.find(recipe => !recipe.requiresTable) ?? available[0];
+      if (!recipes.length) throw new Error('No crafting recipe for ' + item + '.');
+      if (!recipe) throw new Error('Missing ingredients for ' + amount + ' craft(s) of ' + item + '.');
+      const nearbyTable = recipe.requiresTable ? namedBlock(bot, 'crafting_table', 12) : null;
+      if (recipe.requiresTable && !nearbyTable) throw new Error('A crafting table is needed for ' + item + '.');
+      const table = nearbyTable ? await reach(nearbyTable) : null;
+      if (recipe.requiresTable && table?.name !== 'crafting_table') throw new Error('The crafting table is no longer available.');
+      if (!canCraft(bot, recipe, amount)) throw new Error('Ingredients changed before crafting ' + item + '.');
+      signal.throwIfAborted();
       await bot.craft(recipe, amount, table);
-      return 'Crafted ' + item + '.';
+      signal.throwIfAborted();
+      return 'Crafted ' + amount * recipe.result.count + ' ' + item + '.';
     }
     case 'place': {
       const face = faces[action.face ?? 'up'];
@@ -229,9 +279,20 @@ export async function executeAction(bot, action, context, signal) {
     case 'collect': {
       const entity = action.entity === undefined ? nearbyEntities(bot).find(subject => subject.name === 'item') : selectEntity(action.entity);
       if (entity?.name !== 'item') throw new Error('No matching dropped item.');
-      await walk(new GoalBlock(Math.floor(entity.position.x), Math.floor(entity.position.y), Math.floor(entity.position.z)));
-      return 'Reached dropped item.';
+      return collectDrop(bot, entity, walk, signal);
     }
+    case 'drop': {
+      const stack = itemInInventory(bot, item);
+      const amount = count(action.count, 64);
+      const available = bot.inventory.count(stack.type, null);
+      if (available < amount) throw new Error('Not enough ' + item + ' to drop ' + amount + '.');
+      await bot.toss(stack.type, null, amount);
+      signal.throwIfAborted();
+      if (bot.inventory.count(stack.type, null) > available - amount) throw new Error('The inventory did not confirm the drop.');
+      return 'Dropped ' + amount + ' ' + item + '.';
+    }
+    case 'surface':
+      return surface(bot, signal);
     case 'use': {
       const block = action.x === undefined ? null : await reach(bot.blockAt(coordinates(bot, action)));
       if (item) await equip(item);

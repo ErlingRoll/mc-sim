@@ -9,6 +9,7 @@ import { survivalDecision } from './strategy.mjs';
 import { createExplorer } from './exploration.mjs';
 import { AgentMemory } from './agent-memory.mjs';
 import { goalFlags } from './config.mjs';
+import { breathing, lowAir, needsAir, watchAir } from './swimming.mjs';
 
 const landmarks = /(?:_log|_stem|_ore|portal|crafting_table|furnace|obsidian|^water$|^lava$|^gravel$|^stone$|^chest$|^wheat$|^hay_block$)/;
 const bareEntityName = entity => entity.name || entity.type;
@@ -16,6 +17,15 @@ const point = position => position.toArray().map(value => Math.round(value * 10)
 const landmarkIds = new WeakMap();
 const planFinished = 'Previous plan finished.';
 const resumed = 'Play resumed after an interruption.';
+const actionFields = ['action', 'item', 'count', 'x', 'y', 'z', 'direction', 'entity', 'fuel', 'face', 'slot', 'channel'];
+
+function loggedAction(action) {
+  return Object.fromEntries(actionFields.flatMap(field => {
+    const value = action[field];
+    if (typeof value === 'string') return [[field, value.slice(0, 100)]];
+    return Number.isFinite(value) ? [[field, value]] : [];
+  }));
+}
 
 function progress(bot) {
   return {
@@ -26,6 +36,7 @@ function progress(bot) {
 
 function worldChange(bot, view, state, context) {
   if (!bot.isAlive || !bot.entity) return 'The agent needs to respawn.';
+  if (!state) return null;
   if (bot.game.dimension !== state.dimension) return 'Entered a different dimension.';
   if (bot.cameraView !== view) return 'Respawned.';
   if (context.pvp().status !== state.pvp.status) return 'PvP status changed.';
@@ -123,13 +134,18 @@ function observation(bot, agent, context, previous) {
   return {
     name: agent.name, team: agent.teamName, dimension: bot.game.dimension,
     position: point(bot.entity.position), health: bot.health, food: bot.food,
+    breathing: breathing(bot),
     timeOfDay: bot.time.timeOfDay, items, blocks: [...blocks.values()],
-    nearby: nearbyEntities(bot).slice(0, 32).map(entity => ({
-      id: entity.id, name: bareEntityName(entity), type: entity.type,
-      player: entity.username ? context.playerName(entity.username) : undefined,
-      position: point(entity.position),
-      distance: Math.round(entity.position.distanceTo(bot.entity.position)),
-    })),
+    nearby: nearbyEntities(bot).slice(0, 32).map(entity => {
+      const drop = entity.name === 'item' && entity.getDroppedItem?.();
+      return {
+        id: entity.id, name: bareEntityName(entity), type: entity.type,
+        player: entity.username ? context.playerName(entity.username) : undefined,
+        ...(drop ? { item: drop.name, count: drop.count } : {}),
+        position: point(entity.position),
+        distance: Math.round(entity.position.distanceTo(bot.entity.position)),
+      };
+    }),
     teammates: context.teammates(), pendingGoals: context.pendingGoals(),
     chatChannels: context.chatChannels, messages: context.messages(), pvp: context.pvp(),
     previous: previous.slice(-10),
@@ -138,8 +154,9 @@ function observation(bot, agent, context, previous) {
 
 async function act(bot, action, context, phaseSignal) {
   const movement = new AbortController();
-  const signal = AbortSignal.any([phaseSignal, movement.signal,
-    AbortSignal.timeout(action.action === 'build_nether_portal' ? 55_000 : 18_000)]);
+  const air = action.action === 'surface' ? null : watchAir(bot, phaseSignal);
+  const timeout = action.action === 'surface' ? 10_000 : action.action === 'build_nether_portal' ? 55_000 : 18_000;
+  const signal = AbortSignal.any([air?.signal ?? phaseSignal, movement.signal, AbortSignal.timeout(timeout)]);
   const travelling = action.action === 'move' || action.action === 'explore';
   let movementTicks = 0;
   let position = bot.entity.position.clone();
@@ -161,11 +178,30 @@ async function act(bot, action, context, phaseSignal) {
     signal.throwIfAborted();
     return await Promise.race([executeAction(bot, action, context, signal), interrupted]);
   } finally {
+    air?.close();
     if (travelling) bot.off('physicsTick', checkMovement);
     signal.removeEventListener('abort', cancel);
     signal.removeEventListener('abort', interrupt);
     if (action.action === 'enter_portal') bot.clearControlStates();
   }
+}
+
+async function runAction(bot, action, context, phaseSignal, attempt, step) {
+  const started = performance.now();
+  let result;
+  let success = false;
+  try {
+    result = await act(bot, action, context, phaseSignal);
+    success = true;
+  } catch (error) {
+    result = error.message || 'Action interrupted.';
+  }
+  result = result.slice(0, 240);
+  context.record('agent-action', {
+    attempt, step, action: loggedAction(action), durationMs: Math.round(performance.now() - started),
+    status: phaseSignal.aborted || result === lowAir.message ? 'interrupted' : success ? 'succeeded' : 'failed', result,
+  });
+  return { success, result };
 }
 
 export async function controlAgent(bot, agent, context, model, stopSignal) {
@@ -176,10 +212,26 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
   let reason = 'Started the run.';
   let attempt = 0;
   const actionContext = { ...context, exploreTarget: createExplorer() };
+  const rememberAction = (action, result, success) => {
+    agent.detail = result;
+    recent.push({ action: action.action, item: action.item, result, success });
+    if (recent.length > 10) recent.shift();
+  };
   while (!stopSignal.aborted && agent.connected) {
     const phaseSignal = context.phaseSignal();
     if (!phaseSignal || !bot.isAlive || !bot.entity) {
       await delay(200, undefined, { signal: stopSignal }).catch(() => {});
+      continue;
+    }
+    attempt++;
+    if (needsAir(bot)) {
+      const action = { action: 'surface' };
+      agent.action = 'Surfacing';
+      agent.replanReason = lowAir.message;
+      context.record('agent-plan', { attempt, source: 'emergency', reason: lowAir.message, steps: [action] });
+      const { success, result } = await runAction(bot, action, actionContext, phaseSignal, attempt, 1);
+      if (!phaseSignal.aborted) rememberAction(action, result, success);
+      reason = phaseSignal.aborted ? resumed : success ? 'Recovered air after surfacing.' : 'Surfacing failed. ' + result;
       continue;
     }
     let state;
@@ -195,36 +247,42 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
       if (modelObjective) state.objective = modelObjective;
       return state;
     };
-    attempt++;
     let decision;
+    let modelMs;
     if (model) {
       agent.action = 'Planning';
       if (reason !== planFinished) agent.replanReason = reason;
+      const air = watchAir(bot, phaseSignal);
+      const started = performance.now();
       try {
-        decision = await modelDecision(model, agent.instructions, snapshot, phaseSignal);
+        decision = await modelDecision(model, agent.instructions, snapshot, air.signal);
+        modelMs = Math.round(performance.now() - started);
       } catch (error) {
-        if (phaseSignal.aborted) reason = resumed;
+        context.record('agent-model-error', { attempt, model: model.name, durationMs: Math.round(performance.now() - started),
+          interrupted: air.signal.aborted, error: (error.message || 'Model request interrupted.').slice(0, 240) });
+        if (air.signal.reason === lowAir) {
+          reason = lowAir.message;
+          continue;
+        }
         if (!phaseSignal.aborted && agent.connected && bot.isAlive && bot.entity) {
           agent.detail = 'Model unavailable: ' + error.message.slice(0, 160);
           if (agent.instructions || model.api === 'responses') {
-            await delay(3500, undefined, { signal: phaseSignal }).catch(() => {});
+            await delay(3500, undefined, { signal: air.signal }).catch(() => {});
+            if (phaseSignal.aborted) reason = resumed;
             continue;
           }
         }
+      } finally {
+        air.close();
       }
     }
-    if (phaseSignal.aborted || !agent.connected) {
-      reason = resumed;
-      continue;
-    }
-    if (!bot.isAlive || !bot.entity) {
-      reason = 'The agent needs to respawn.';
-      continue;
-    }
-    if (!decision) snapshot();
-    const interruption = () => phaseSignal.aborted || !agent.connected ? resumed : worldChange(bot, view, state, context);
+    const interruption = () => phaseSignal.aborted || !agent.connected ? resumed :
+      needsAir(bot) ? lowAir.message : worldChange(bot, view, state, context);
+    if (!phaseSignal.aborted && agent.connected && bot.isAlive && bot.entity && !decision) snapshot();
     const changed = interruption();
     if (changed) {
+      if (decision) context.record('agent-plan-discarded', { attempt, model: model.name, modelMs, reason: changed,
+        steps: (decision.steps ?? [decision]).map(loggedAction) });
       reason = changed;
       continue;
     }
@@ -246,8 +304,11 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
       const explanation = usedModel && approachChanged && decision.planChange;
       agent.replanReason = explanation ? reason + ' ' + explanation : reason;
     }
+    const steps = decision.steps ?? [decision];
+    context.record('agent-plan', { attempt, source: usedModel ? 'model' : 'built-in', model: usedModel ? model.name : undefined,
+      modelMs, objective: agent.objective, strategy: agent.strategy, reason, steps: steps.map(loggedAction) });
     reason = planFinished;
-    for (const action of decision.steps ?? [decision]) {
+    for (const [index, action] of steps.entries()) {
       const beforeAction = interruption();
       if (beforeAction) {
         reason = beforeAction;
@@ -256,23 +317,14 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
       const before = progress(bot);
       agent.action = [action.action.replaceAll('_', ' '), action.item].filter(value => typeof value === 'string').join(' ').slice(0, 100);
       if (!agent.detail.startsWith('Model unavailable:') || agent.instructions || !model) agent.detail = '';
-      let result;
-      let success = false;
-      try {
-        result = await act(bot, action, actionContext, phaseSignal);
-        success = true;
-      } catch (error) {
-        result = error.message || 'Action interrupted.';
-      }
+      const { success, result } = await runAction(bot, action, actionContext, phaseSignal, attempt, index + 1);
       if (phaseSignal.aborted) {
         reason = resumed;
         break;
       }
-      agent.detail = result.slice(0, 200);
-      recent.push({ action: action.action, item: action.item, result: agent.detail, success });
-      if (recent.length > 10) recent.shift();
-      const stuck = bot.isAlive && bot.entity && memory.record(action, before, progress(bot), agent.detail, success);
-      const nextReason = interruption() || stuck || (!success && 'Action failed. ' + agent.detail);
+      rememberAction(action, result, success);
+      const stuck = result !== lowAir.message && bot.isAlive && bot.entity && memory.record(action, before, progress(bot), result, success);
+      const nextReason = interruption() || (result === lowAir.message && result) || stuck || (!success && 'Action failed. ' + result);
       if (nextReason) {
         reason = nextReason;
         break;
