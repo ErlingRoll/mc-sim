@@ -85,6 +85,7 @@ export class Minecraft extends EventEmitter {
       'spawn-protection=0',
       'max-players=' + this.maxPlayers,
       'difficulty=normal',
+      'allow-flight=true', // Paused survival clients may remain suspended in midair.
       'gamemode=spectator',
       'force-gamemode=true',
       'pvp=' + this.pvp,

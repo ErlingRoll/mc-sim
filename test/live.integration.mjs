@@ -69,9 +69,11 @@ test('vanilla server enforces grace and reports actual chat, health and goals', 
   await delay(350);
   assert.equal(brook.health, before, 'PvP damage while grace is active');
 
+  await run.minecraft.batch(['execute at SimAgent2 run tp SimAgent2 ~ ~8 ~']);
   await run.exclusive(() => run.pause());
   const paused = run.snapshot();
-  await delay(1150);
+  await delay(4500);
+  assert.ok(run.snapshot().agents.every(agent => agent.connected), 'Paused agents stay connected, even when suspended in midair');
   assert.equal(run.snapshot().elapsedMs, paused.elapsedMs);
   assert.deepEqual(run.snapshot().pvp, paused.pvp);
   await run.exclusive(() => run.setTickRate(35));
