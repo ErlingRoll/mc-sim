@@ -1,9 +1,13 @@
 import THREE from 'three';
-import TWEEN from '@tweenjs/tween.js';
 import { io } from 'socket.io-client';
 import { Vec3 } from 'vec3';
 import { WorldRenderer } from 'prismarine-viewer/viewer/lib/worldrenderer.js';
 import { Entities } from 'prismarine-viewer/viewer/lib/entities.js';
+
+// Prismarine's entity model code looks up THREE globally.
+globalThis.THREE = THREE;
+// Advance the same tween group that Prismarine's CommonJS entity renderer uses.
+const TWEEN = require('@tweenjs/tween.js');
 
 const notice = document.getElementById('camera-error');
 

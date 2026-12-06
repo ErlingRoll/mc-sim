@@ -23,7 +23,9 @@ const contentTypes = new Map([
   [`textures/${version}.png`, 'image/png'],
   [`blocksStates/${version}.json`, 'application/json; charset=utf-8'],
 ]);
-const entityTexture = new RegExp(`^textures/${version.replaceAll('.', '\\.')}\/entity\/([a-z0-9_\\/-]+)\\.png$`);
+// Prismarine's entity meshes use the viewer's 1.16.4 textures, even in newer worlds.
+const entityTextureVersions = ['1.16.4', version].map(value => value.replaceAll('.', '\\.')).join('|');
+const entityTexture = new RegExp(`^textures/(?:${entityTextureVersions})/entity/[a-z0-9_/-]+\\.png$`);
 const compressedAssets = new Map();
 
 async function browserBundle() {
