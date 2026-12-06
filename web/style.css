@@ -36,7 +36,7 @@ body { margin: 0; background: #161917; }
   #minecraft-sim .sim-flag::after { content: ''; position: absolute; inset: 1px 0 6px 2px; background: var(--sim-accent); clip-path: polygon(0 0, 100% 0, 74% 50%, 100% 100%, 0 100%); }
   #minecraft-sim .sim-label, #minecraft-sim .sim-muted { color: var(--sim-soft); font-size: 12px; }
 #minecraft-sim .sim-notice { border-left: 3px solid var(--sim-accent); padding: 8px 12px; margin-block-end: var(--sim-gap); background: var(--sim-panel); }
-  #minecraft-sim .sim-main { padding-block: 24px; }
+  #minecraft-sim .sim-main { --sim-main-inset: 24px; padding-block: var(--sim-main-inset); }
   #minecraft-sim .sim-intro, #minecraft-sim .sim-start { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
   #minecraft-sim .sim-intro { justify-content: space-between; }
   #minecraft-sim h1 { color: var(--sim-text); font-size: clamp(30px, 5vw, 52px); letter-spacing: -.055em; font-weight: 750; line-height: 1.05; }
@@ -127,9 +127,8 @@ body { margin: 0; background: #161917; }
 #minecraft-sim .sim-run-state[data-state="Failed"] { color: #ffb4a4; }
 #minecraft-sim .sim-link { color: var(--sim-accent); display: inline-flex; align-items: center; min-height: 44px; padding-inline: 7px; }
 #minecraft-sim .sim-achieved { color: var(--sim-green); }
-  #minecraft-sim :is(.sim-monitor-details, .sim-goals-summary) { margin-top: var(--sim-gap); }
-  #minecraft-sim .sim-monitor-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sim-gap); align-items: start; }
-  #minecraft-sim .sim-camera-panel { grid-column: 1 / -1; }
+  #minecraft-sim .sim-monitor-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sim-gap); align-items: start; margin-top: var(--sim-gap); }
+  #minecraft-sim :is(.sim-camera-panel, .sim-goals-summary) { grid-column: 1 / -1; }
   #minecraft-sim .sim-chat-head { flex-wrap: wrap; }
   #minecraft-sim .sim-chat-head p { margin-top: 3px; }
   #minecraft-sim #sim-team-chat-filter-label { max-width: 100%; }
@@ -224,17 +223,20 @@ body { margin: 0; background: #161917; }
     #minecraft-sim .sim-monitor-details:has(.sim-camera-panel:not([hidden])) {
       --sim-monitor-width: min(1960px, calc(100vw - 64px));
       --sim-chat-inset: 12px;
+      --sim-chat-height: calc(100dvh - var(--sim-chat-inset) - var(--sim-main-inset));
       width: var(--sim-monitor-width);
-      min-height: 100dvh;
+      min-height: var(--sim-chat-height);
       margin-inline: calc((100% - var(--sim-monitor-width)) / 2);
       grid-template-columns: minmax(0, 1fr) minmax(0, 1220px) minmax(0, 1fr);
-      grid-template-areas: "team cameras all";
+      grid-template-rows: auto 1fr;
+      grid-template-areas: "team cameras all" "team goals all";
     }
     #minecraft-sim .sim-camera-panel:not([hidden]) { grid-area: cameras; }
+    #minecraft-sim .sim-camera-panel:not([hidden]) ~ .sim-goals-summary { grid-area: goals; }
     #minecraft-sim .sim-camera-panel:not([hidden]) ~ :is(.sim-team-chat, .sim-all-chat) {
       position: sticky;
       top: var(--sim-chat-inset);
-      height: calc(100dvh - 2 * var(--sim-chat-inset));
+      height: var(--sim-chat-height);
       display: flex;
       flex-direction: column;
     }
@@ -266,7 +268,7 @@ body { margin: 0; background: #161917; }
     #minecraft-sim .sim-camera-identity .sim-camera-name { min-height: 44px; }
     #minecraft-sim .sim-top-inner { min-height: 47px; }
     #minecraft-sim .sim-brand { font-size: 12px; gap: 6px; }
-    #minecraft-sim .sim-main { padding-block: 17px; }
+    #minecraft-sim .sim-main { --sim-main-inset: 17px; }
     #minecraft-sim .sim-intro { align-items: start; }
     #minecraft-sim :is(.sim-field input, .sim-field textarea, .sim-field select, .sim-team-name input) { font-size: 16px; }
   }
