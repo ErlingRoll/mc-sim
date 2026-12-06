@@ -18,7 +18,6 @@ const staticFiles = new Map(await Promise.all([
   ['/style.css', 'style.css', 'text/css'],
   ['/app.js', 'app.js', 'text/javascript'],
   ['/camera.css', 'camera.css', 'text/css'],
-  ['/camera-frame.js', 'camera-frame.js', 'text/javascript'],
 ].map(async ([path, file, type]) => [path, {
   body: await readFile(new URL('./web/' + file, import.meta.url)), type: type + '; charset=utf-8',
 }])));
@@ -144,6 +143,7 @@ export async function launchDashboard({
   await once(http, 'listening');
   origin = 'http://' + host + ':' + http.address().port;
   cameras = createCameras(origin, () => current);
+  http.on('upgrade', (request, socket, head) => cameras.upgrade(request, socket, head));
 
   return {
     origin,

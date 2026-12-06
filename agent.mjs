@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import mineflayer from 'mineflayer';
 import pathfinder from 'mineflayer-pathfinder';
 import { version } from './minecraft.mjs';
+import { minecraftViewDistance } from './camera-settings.mjs';
 import { executeAction, inventory, nearbyEntities, stopControls } from './actions.mjs';
 import { modelDecision } from './model.mjs';
 import { survivalDecision } from './strategy.mjs';
@@ -14,7 +15,7 @@ const landmarkIds = new WeakMap();
 export function openBot(agent, port) {
   const bot = mineflayer.createBot({
     host: '127.0.0.1', port, version, username: agent.username, auth: 'offline',
-    viewDistance: 'short', logErrors: false, hideErrors: true, checkTimeoutInterval: 45_000,
+    viewDistance: minecraftViewDistance, logErrors: false, hideErrors: true, checkTimeoutInterval: 45_000,
   });
   bot.loadPlugin(pathfinder.pathfinder);
   let view = 0;

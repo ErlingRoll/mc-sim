@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { minecraftViewDistance } from './camera-settings.mjs';
 
 export const version = '1.21.4';
 export const runtime = fileURLToPath(new URL('./.runtime/', import.meta.url));
@@ -80,7 +81,7 @@ export class Minecraft extends EventEmitter {
       'level-type=minecraft:normal',
       'level-seed=' + this.seed,
       'generate-structures=true',
-      'view-distance=5',
+      'view-distance=' + minecraftViewDistance,
       'simulation-distance=5',
       'spawn-protection=0',
       'max-players=' + this.maxPlayers,

@@ -2,9 +2,12 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { gzip } from 'node:zlib';
 import { Server as Engine } from 'engine.io';
 import { Server as SocketServer } from 'socket.io';
+import { build } from 'esbuild';
+import { cameraChunkRadius } from './camera-settings.mjs';
 import { version } from './minecraft.mjs';
 
 const require = createRequire(import.meta.url);
@@ -14,9 +17,8 @@ const compress = promisify(gzip);
 const assetPrefix = '/camera-assets/';
 const cameraRoute = /^\/camera\/([a-f0-9-]{36})\/(agent-\d+)\/(\d+)\/(socket\.io\/)?$/;
 const contentTypes = new Map([
-  ['index.js', 'text/javascript; charset=utf-8'],
+  ['camera.js', 'text/javascript; charset=utf-8'],
   ['worker.js', 'text/javascript; charset=utf-8'],
-  ['index.js.LICENSE.txt', 'text/plain; charset=utf-8'],
   ['worker.js.LICENSE.txt', 'text/plain; charset=utf-8'],
   [`textures/${version}.png`, 'image/png'],
   [`blocksStates/${version}.json`, 'application/json; charset=utf-8'],
@@ -24,23 +26,76 @@ const contentTypes = new Map([
 const entityTexture = new RegExp(`^textures/${version.replaceAll('.', '\\.')}\/entity\/([a-z0-9_\\/-]+)\\.png$`);
 const compressedAssets = new Map();
 
+async function browserBundle() {
+  const result = await build({
+    entryPoints: [fileURLToPath(new URL('./web/camera-frame.js', import.meta.url))],
+    bundle: true, write: false, minify: true, legalComments: 'eof',
+    mainFields: ['browser', 'main', 'module'],
+    define: { __dirname: '""' }, // WorldRenderer initializes a Node path before selecting its browser worker URL.
+    plugins: [{
+      name: 'prismarine-browser-loaders',
+      setup(builder) {
+        builder.onResolve({ filter: /^\.\.?\/utils(?:\.electron\.js)?$/ }, args => {
+          if (args.importer.startsWith(viewerRoot)) return { path: join(viewerRoot, 'viewer/lib/utils.web.js') };
+        });
+        builder.onResolve({ filter: /^canvas$/ }, () => ({ path: 'canvas', namespace: 'web' }));
+        builder.onLoad({ filter: /./, namespace: 'web' }, () => ({
+          contents: 'exports.createCanvas = (width, height) => Object.assign(document.createElement("canvas"), { width, height });',
+        }));
+      },
+    }],
+  });
+  return result.outputFiles[0].contents;
+}
+
 async function asset(name, type) {
   const file = join(viewerRoot, 'public', name);
   if (type === 'image/png') return readFile(file);
   if (!compressedAssets.has(name)) {
-    compressedAssets.set(name, readFile(file).then(bytes => compress(bytes)));
+    const source = name === 'camera.js' ? browserBundle() : readFile(file);
+    compressedAssets.set(name, source.then(bytes => compress(bytes)).catch(error => {
+      compressedAssets.delete(name);
+      throw error;
+    }));
   }
   return compressedAssets.get(name);
 }
 
+class CameraWorld extends WorldView {
+  loading = new Set();
+  closed = false;
+
+  _loadChunks(positions) {
+    return super._loadChunks(positions, 2, 25);
+  }
+
+  async loadChunk(pos) {
+    const key = pos.x + ',' + pos.z;
+    if (this.closed || this.loadedChunks[key] || this.loading.has(key)) return;
+    this.loading.add(key);
+    try {
+      await super.loadChunk(pos);
+    } finally {
+      this.loading.delete(key);
+    }
+  }
+}
+
 export function createCameras(origin, currentRun) {
-  const engine = new Engine({ transports: ['polling'], maxHttpBufferSize: 1024 });
+  const engine = new Engine({ transports: ['websocket', 'polling'], maxHttpBufferSize: 1024 });
   const io = new SocketServer({ serveClient: false });
   io.bind(engine);
+  const address = new URL(origin);
+  const socketOrigin = origin.replace(/^http/, 'ws');
 
   function lookup(path) {
     const run = currentRun();
     return run && path && run.id === path[1] ? run.camera(path[2], Number(path[3])) : null;
+  }
+
+  function crossOrigin(request) {
+    const from = request.headers.origin;
+    return (from && from !== origin) || ['cross-site', 'same-site'].includes(request.headers['sec-fetch-site']);
   }
 
   io.on('connection', socket => {
@@ -50,15 +105,29 @@ export function createCameras(origin, currentRun) {
     const send = (event, ...data) => {
       if (socket.connected) socket.emit(event, ...data);
     };
-    const view = new WorldView(bot.world, 2, bot.entity.position, { emit: send, on() {} });
+    const view = new CameraWorld(bot.world, cameraChunkRadius + 1, bot.entity.position, { emit: send, on() {} });
     const move = () => {
       if (!bot.entity) return;
-      const { position, yaw, pitch } = bot.entity;
-      send('position', { pos: position, yaw, pitch });
-      view.updatePosition(position).catch(end);
+      view.updatePosition(bot.entity.position.clone()).catch(end);
     };
     const end = () => socket.disconnect(true);
+    let lastPose;
+    let lastSentAt = 0;
+    const sendPose = () => {
+      if (!bot.entity || !socket.conn.transport.writable) return;
+      const { position, yaw, pitch } = bot.entity;
+      const { x, y, z } = position;
+      const now = performance.now();
+      if (lastPose && lastPose.x === x && lastPose.y === y && lastPose.z === z &&
+        lastPose.yaw === yaw && lastPose.pitch === pitch && now - lastSentAt < 1000) return;
+      lastSentAt = now;
+      lastPose = { x, y, z, yaw, pitch };
+      socket.volatile.emit('pose', lastPose);
+    };
+    const poseTimer = setInterval(sendPose, 50);
     socket.once('disconnect', () => {
+      clearInterval(poseTimer);
+      view.closed = true;
       bot.off('move', move);
       bot.off('end', end);
       bot.off('respawn', end);
@@ -70,11 +139,20 @@ export function createCameras(origin, currentRun) {
     bot.once('end', end);
     bot.once('respawn', end);
     const { position, yaw, pitch } = bot.entity;
-    send('position', { pos: position, yaw, pitch });
-    view.init(position).catch(end);
+    send('pose', { x: position.x, y: position.y, z: position.z, yaw, pitch });
+    view.init(position.clone()).catch(end);
   });
 
   return {
+    upgrade(request, socket, head) {
+      const path = cameraRoute.exec(request.url?.split('?', 1)[0] ?? '');
+      if (request.headers.host !== address.host || request.headers.origin !== origin ||
+        crossOrigin(request) || !path?.[4] || !lookup(path)) {
+        socket.destroy();
+        return;
+      }
+      engine.handleUpgrade(request, socket, head);
+    },
     async handle(request, response, pathname) {
       if (pathname.startsWith(assetPrefix) && request.method === 'GET') {
         const name = pathname.slice(assetPrefix.length);
@@ -87,7 +165,7 @@ export function createCameras(origin, currentRun) {
         if (!bytes) return false;
         response.writeHead(200, {
           'Content-Type': type, 'X-Content-Type-Options': 'nosniff',
-          'Cache-Control': 'private, max-age=3600',
+          'Cache-Control': name === 'camera.js' ? 'no-store' : 'private, max-age=3600',
           ...(type === 'image/png' ? {} : { 'Content-Encoding': 'gzip' }),
         });
         response.end(bytes);
@@ -95,11 +173,9 @@ export function createCameras(origin, currentRun) {
       }
       const path = cameraRoute.exec(pathname);
       if (!path) return false;
-      const from = request.headers.origin;
-      const crossOrigin = (from && from !== origin)
-        || ['cross-site', 'same-site'].includes(request.headers['sec-fetch-site']);
-      if (!lookup(path) || crossOrigin) {
-        response.writeHead(crossOrigin ? 403 : 404, { 'Cache-Control': 'no-store' });
+      const denied = crossOrigin(request);
+      if (!lookup(path) || denied) {
+        response.writeHead(denied ? 403 : 404, { 'Cache-Control': 'no-store' });
         response.end();
         return true;
       }
@@ -112,7 +188,7 @@ export function createCameras(origin, currentRun) {
       response.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; base-uri 'self'; frame-ancestors 'self'",
+        'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' " + socketOrigin + "; worker-src 'self'; base-uri 'self'; frame-ancestors 'self'",
       });
       response.end(html);
       return true;
