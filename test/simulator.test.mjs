@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { defaults, minecraftSeed, readConfig } from '../config.mjs';
+import { decisionMessages, modelFromEnvironment } from '../model.mjs';
+import { ActiveClock, Run, observedGoals } from '../run.mjs';
+
+const config = () => structuredClone(defaults);
+
+test('world seeds use the Java numeric and text forms', () => {
+  assert.equal(minecraftSeed('0'), '0');
+  assert.equal(minecraftSeed('-9223372036854775808'), '-9223372036854775808');
+  assert.equal(minecraftSeed('hello'), '99162322');
+  const random = readConfig(config()).world.resolvedSeed;
+  assert.equal(String(BigInt.asIntN(64, BigInt(random))), random);
+  const input = config();
+  input.world = { mode: 'seeded', seed: 'hello' };
+  assert.equal(readConfig(input).world.resolvedSeed, '99162322');
+});
+
+test('run settings validate independently selected goals, PvP and instructions', () => {
+  const input = config();
+  input.pvp = { enabled: true, graceSeconds: 45 };
+  input.goals = ['end', 'nether', 'trident', 'end'];
+  assert.deepEqual(readConfig(input).goals, ['end', 'nether', 'trident']);
+  assert.deepEqual(readConfig(input).pvp, { enabled: true, graceSeconds: 45 });
+  input.pvp.graceSeconds = 1.5;
+  assert.throws(() => readConfig(input), /Grace period/);
+  input.pvp.graceSeconds = 0;
+  input.teams[0].agents[0].instructions = 'First find a village.';
+  assert.throws(() => readConfig(input), /Configure a model/);
+  assert.equal(readConfig(input, { modelReady: true }).teams[0].agents[0].instructions, 'First find a village.');
+  input.goals = ['constructor'];
+  assert.throws(() => readConfig(input, { modelReady: true }), /goal flag/);
+});
+
+test('pause excludes elapsed time from PvP grace', () => {
+  let now = 400;
+  const clock = new ActiveClock(() => now);
+  clock.resume();
+  now = 1900;
+  clock.pause();
+  now = 21_000;
+  assert.equal(clock.elapsed(), 1500);
+  clock.resume();
+  now += 2500;
+  assert.equal(clock.elapsed(), 4000);
+});
+
+test('goals come from observed dimension and inventory', () => {
+  const bot = { game: { dimension: 'the_nether' }, inventory: { items: () => [{ name: 'stick' }, { name: 'trident' }] } };
+  assert.deepEqual(observedGoals(bot), ['nether', 'trident']);
+  bot.game.dimension = 'minecraft:the_end';
+  assert.deepEqual(observedGoals(bot), ['end', 'trident']);
+});
+
+test('team chat only reaches teammates while the monitor sees both channels', () => {
+  const input = config();
+  input.chat.all = true;
+  const run = new Run(readConfig(input), { port: 25568, stateDir: '.', model: null });
+  run.phase = 'running';
+  const [cedar, ember, brook] = run.agents;
+  run.sendChat(cedar, 'team', 'I found a portal.');
+  run.sendChat(brook, 'all', 'I found a village.');
+  assert.equal(run.agentContext(ember).messages().length, 2);
+  assert.equal(run.agentContext(brook).messages().length, 1);
+  assert.equal(run.snapshot().chat.length, 2);
+  run.config.chat.all = false;
+  assert.throws(() => run.sendChat(cedar, 'all', 'hello'), /disabled/);
+});
+
+test('blank agent instructions add zero operator guidance', () => {
+  const blank = decisionMessages('', { pendingGoals: ['nether'] });
+  const guided = decisionMessages('Explore the rivers first.', { pendingGoals: ['nether'] });
+  assert.equal(blank.length, 2);
+  assert.equal(guided.length, 3);
+  assert.match(guided[1].content, /Explore the rivers first/);
+  assert.equal(blank.at(-1).content, guided.at(-1).content);
+  assert.equal(modelFromEnvironment({ MC_SIM_MODEL: 'local', MC_SIM_MODEL_URL: 'http://127.0.0.1:11434/v1' }).url.pathname, '/v1/chat/completions');
+});

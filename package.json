@@ -1,0 +1,27 @@
+{
+  "name": "mc-sim",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "setup": "node minecraft.mjs --setup",
+    "start": "node monitor.mjs",
+    "test": "node --test test/simulator.test.mjs",
+    "test:e2e": "node --test test/live.integration.mjs"
+  },
+  "dependencies": {
+    "engine.io": "6.6.13",
+    "mineflayer": "4.39.0",
+    "mineflayer-pathfinder": "2.4.5",
+    "prismarine-viewer": "1.33.0",
+    "socket.io": "4.8.4",
+    "vec3": "0.1.10"
+  },
+  "overrides": {
+    "ws": "8.23.1",
+    "uuid": "11.1.1"
+  }
+}

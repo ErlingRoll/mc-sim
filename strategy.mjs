@@ -1,0 +1,132 @@
+const log = /(?:_log|_stem)$/;
+const planks = /_planks$/;
+const foodMobs = new Set(['pig', 'cow', 'chicken', 'sheep', 'rabbit', 'cod', 'salmon']);
+const woodRecipes = { oak: 'oak', birch: 'birch', spruce: 'spruce', jungle: 'jungle',
+  acacia: 'acacia', dark_oak: 'dark_oak', mangrove: 'mangrove', cherry: 'cherry',
+  pale_oak: 'pale_oak', crimson: 'crimson', warped: 'warped' };
+
+const choose = (action, item, options = {}) => ({ action, ...(item ? { item } : {}), ...options });
+
+export function survivalDecision(bot, observation, recent, attempt) {
+  const { items, nearby, pendingGoals, chatChannels, dimension, food } = observation;
+  const last = recent.at(-1);
+  const has = name => Boolean(items[name]);
+  const visible = name => observation.blocks.some(block => block.name === name);
+  const stack = pattern => Object.keys(items).find(key => pattern.test(key));
+  const itemCount = pattern => Object.entries(items).reduce((sum, [name, amount]) => sum + (pattern.test(name) ? amount : 0), 0);
+  const attack = entity => choose('attack', undefined, { entity: entity.id });
+  const collect = entity => choose('collect', undefined, { entity: entity.id });
+  const craft = key => choose('craft', key);
+  const mine = name => choose('mine', name);
+  const explore = () => choose('explore');
+  const chooseFresh = (action, key) => {
+    if (last?.action === action && last.item === key && !last.success) return explore();
+    return choose(action, key);
+  };
+
+  if (chatChannels.length && (attempt === 1 || attempt % 55 === 0)) {
+    return choose('chat', undefined, {
+      channel: chatChannels.includes('team') ? 'team' : 'all',
+      text: pendingGoals.length ? 'I’m working toward ' + pendingGoals.map(goal => ({
+        nether: 'the Nether', end: 'the End', trident: 'a trident',
+      })[goal]).join(', ') + '.' : 'Our selected goals are complete.',
+    });
+  }
+  if (food < 16 && Object.keys(items).some(name => bot.registry.foodsByName[name] && !['rotten_flesh', 'spider_eye', 'pufferfish', 'poisonous_potato'].includes(name))) {
+    return chooseFresh('eat', undefined);
+  }
+  if (last?.action === 'attack') {
+    const drop = nearby.find(entity => entity.name === 'item' && entity.distance <= 6);
+    if (drop) return collect(drop);
+  }
+  const hungry = food < 11 && nearby.find(entity => foodMobs.has(entity.name) && entity.distance < 15);
+  if (hungry) return attack(hungry);
+  if (last?.action === 'attack' && !last.success) return explore();
+
+  if (observation.pvp && observation.health >= 14 && stack(/_sword$/) && attempt % 5 === 0) {
+    const opponent = nearby.find(entity => entity.type === 'player' && entity.player !== 'Spectator' &&
+      !observation.teammates.includes(entity.player) && entity.distance <= 8);
+    if (opponent) return attack(opponent);
+  }
+
+  const netherGoal = pendingGoals.includes('nether') || pendingGoals.includes('end');
+  if (dimension === 'overworld' && netherGoal && visible('nether_portal') && (!has('blaze_rod') || pendingGoals.includes('nether'))) {
+    return chooseFresh('enter_portal', 'nether_portal');
+  }
+  if (pendingGoals.includes('end') && visible('end_portal')) return chooseFresh('enter_portal', 'end_portal');
+
+  const logStock = stack(log);
+  const wood = stack(planks);
+  const pick = stack(/_pickaxe$/);
+  if (!pick || attempt % 11 === 0 && !wood && !logStock) {
+    if (!wood && logStock) {
+      const base = logStock.replace(/^stripped_/, '').replace(log, '');
+      if (woodRecipes[base]) return chooseFresh('craft', woodRecipes[base] + '_planks');
+    }
+    if (!wood && !logStock) {
+      const tree = observation.blocks.find(block => log.test(block.name));
+      return tree ? chooseFresh('mine', tree.name) : explore();
+    }
+    if (!has('crafting_table') && !visible('crafting_table') && itemCount(planks) >= 4) return craft('crafting_table');
+    if (has('crafting_table') && !visible('crafting_table')) return chooseFresh('place', 'crafting_table');
+    if (!has('stick') && itemCount(planks) >= 2) return craft('stick');
+    if (!pick && itemCount(planks) >= 3 && (items.stick ?? 0) >= 2 && visible('crafting_table')) return chooseFresh('craft', 'wooden_pickaxe');
+    if (logStock && itemCount(planks) < 3) {
+      const base = logStock.replace(/^stripped_/, '').replace(log, '');
+      if (woodRecipes[base]) return chooseFresh('craft', woodRecipes[base] + '_planks');
+    }
+    const tree = observation.blocks.find(block => log.test(block.name));
+    if (tree) return chooseFresh('mine', tree.name);
+  }
+
+  if (dimension === 'the_nether' && pendingGoals.includes('end')) {
+    const target = nearby.find(entity => entity.name === 'blaze' || entity.name === 'enderman' && !has('ender_pearl'));
+    if (target) return attack(target);
+    if ((items.blaze_rod ?? 0) >= 6 && visible('nether_portal')) return chooseFresh('enter_portal', 'nether_portal');
+  }
+  if (pendingGoals.includes('trident')) {
+    const drowned = nearby.find(entity => entity.name === 'drowned');
+    if (drowned) return attack(drowned);
+    if (nearby.some(entity => ['cod', 'salmon', 'squid', 'dolphin', 'tropical_fish'].includes(entity.name)) && attempt % 3 === 0) return explore();
+  }
+  if (pendingGoals.includes('end') && has('blaze_rod')) {
+    if (!has('blaze_powder')) return craft('blaze_powder');
+    if (has('ender_pearl') && has('blaze_powder')) return craft('ender_eye');
+    const enderman = nearby.find(entity => entity.name === 'enderman');
+    if (enderman) return attack(enderman);
+    const frame = observation.blocks.find(block => block.name === 'end_portal_frame' && block.properties?.eye === false);
+    if (frame && has('ender_eye')) {
+      const [x, y, z] = frame.position;
+      return choose('use', 'ender_eye', { x, y, z });
+    }
+    if (has('ender_eye') && dimension === 'overworld') {
+      const reading = recent.findLast(step => step.action === 'track_eye');
+      const heading = reading?.result.match(/Eye heading (\d+)/);
+      if (!reading || attempt % 12 === 0) return chooseFresh('track_eye', undefined);
+      if (heading) return choose('explore', undefined, { direction: Number(heading[1]) });
+    }
+  }
+  if (netherGoal && dimension === 'overworld' && pick) {
+    if (has('flint') && has('iron_ingot') && !has('flint_and_steel')) return craft('flint_and_steel');
+    if (has('flint_and_steel') && (items.obsidian ?? 0) >= 10 && itemCount(/^(dirt|cobblestone)$/) >= 3) {
+      return chooseFresh('build_nether_portal', undefined);
+    }
+    if (!has('flint') && !has('flint_and_steel') && visible('gravel')) return chooseFresh('mine', 'gravel');
+    if (pick === 'wooden_pickaxe' && (items.cobblestone ?? 0) < 3 && visible('stone')) return chooseFresh('mine', 'stone');
+    if (pick === 'wooden_pickaxe' && (items.cobblestone ?? 0) >= 3 && (items.stick ?? 0) >= 2 && visible('crafting_table')) return craft('stone_pickaxe');
+    const ironOre = observation.blocks.find(block => /^(?:deepslate_)?iron_ore$/.test(block.name));
+    if (pick !== 'wooden_pickaxe' && !has('raw_iron') && ironOre) return chooseFresh('mine', ironOre.name);
+    if (!has('coal') && visible('coal_ore')) return chooseFresh('mine', 'coal_ore');
+    if (has('raw_iron') && has('coal')) {
+      if (visible('furnace') && !has('iron_pickaxe')) return choose('smelt', 'raw_iron', { fuel: 'coal', count: 3 });
+      if (has('furnace')) return chooseFresh('place', 'furnace');
+      if ((items.cobblestone ?? 0) >= 8 && visible('crafting_table')) return craft('furnace');
+    }
+    if ((items.iron_ingot ?? 0) >= 3 && (items.stick ?? 0) >= 2 && visible('crafting_table') && !has('iron_pickaxe')) return craft('iron_pickaxe');
+    const diamondOre = observation.blocks.find(block => /^(?:deepslate_)?diamond_ore$/.test(block.name));
+    if (has('iron_pickaxe') && !has('diamond_pickaxe') && diamondOre) return chooseFresh('mine', diamondOre.name);
+    if ((items.diamond ?? 0) >= 3 && (items.stick ?? 0) >= 2 && visible('crafting_table')) return craft('diamond_pickaxe');
+    if (has('diamond_pickaxe') && (items.obsidian ?? 0) < 10 && visible('obsidian')) return chooseFresh('mine', 'obsidian');
+  }
+  return explore();
+}

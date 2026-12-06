@@ -1,0 +1,273 @@
+import { randomUUID } from 'node:crypto';
+import { createWriteStream } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { openBot, controlAgent, waitForBot } from './agent.mjs';
+import { stopControls } from './actions.mjs';
+import { Minecraft } from './minecraft.mjs';
+
+const shield = 'sim_grace';
+
+export class ActiveClock {
+  constructor(now = () => performance.now()) {
+    this.now = now;
+    this.past = 0;
+    this.started = null;
+  }
+
+  resume() { this.started ??= this.now(); }
+  pause() {
+    this.past = this.elapsed();
+    this.started = null;
+  }
+  elapsed() { return this.past + (this.started === null ? 0 : this.now() - this.started); }
+}
+
+export function observedGoals(bot) {
+  const found = [];
+  const dimension = bot.game?.dimension?.replace(/^minecraft:/, '');
+  if (dimension === 'the_nether' || dimension === 'nether') found.push('nether');
+  if (dimension === 'the_end' || dimension === 'end') found.push('end');
+  if (bot.inventory?.items().some(item => item.name === 'trident')) found.push('trident');
+  return found;
+}
+
+export class Run {
+  constructor(config, { port, stateDir, model, bots = true }) {
+    this.id = randomUUID();
+    this.config = config;
+    this.port = port;
+    this.model = model;
+    this.localBots = bots;
+    this.dir = join(stateDir, this.id);
+    this.minecraft = new Minecraft(port, this.dir, {
+      seed: config.world.resolvedSeed, pvp: config.pvp.enabled,
+      maxPlayers: config.teams.flatMap(team => team.agents).length + 4,
+    });
+    this.teams = config.teams.map(team => ({ ...team, progress: {} }));
+    this.agents = this.teams.flatMap(team => team.agents.map(agent => ({
+      ...agent, team: team.id, teamName: team.name, connected: false, action: 'Connecting', detail: '',
+    })));
+    this.byUsername = new Map(this.agents.map(agent => [agent.username, agent]));
+    this.bots = new Map();
+    this.controllers = [];
+    this.phase = 'starting';
+    this.clock = new ActiveClock();
+    this.lifetime = new AbortController();
+    this.activity = null;
+    this.chat = [];
+    this.nextMessage = 1;
+    this.tickRate = config.tickRate;
+    this.pvpActive = false;
+    this.error = null;
+    this.timer = null;
+    this.log = null;
+    this.logError = null;
+    this.operations = Promise.resolve();
+    this.minecraft.on('offline', error => {
+      if (!this.lifetime.signal.aborted) {
+        this.exclusive(() => this.finish('failed', error)).catch(console.error);
+      }
+    });
+  }
+
+  exclusive(work) {
+    const pending = this.operations.then(work);
+    this.operations = pending.catch(() => {});
+    return pending;
+  }
+
+  record(type, fields = {}) {
+    this.log?.write(JSON.stringify({ type, elapsedMs: Math.floor(this.clock.elapsed()), ...fields }) + '\n');
+  }
+
+  async start() {
+    const signal = this.lifetime.signal;
+    try {
+      await mkdir(this.dir, { recursive: true });
+      signal.throwIfAborted();
+      this.log = createWriteStream(join(this.dir, 'events.ndjson'), { flags: 'a' });
+      this.log.on('error', error => { this.logError = error.message; });
+      this.record('world', { seed: this.config.world.resolvedSeed, goals: this.config.goals, pvp: this.config.pvp, chat: this.config.chat });
+      await this.minecraft.start(signal);
+      signal.throwIfAborted();
+      if (this.localBots) {
+        const connections = this.agents.map(async agent => {
+          const bot = openBot(agent, this.port);
+          this.bots.set(agent.id, bot);
+          bot.on('game', () => this.observe(agent, bot));
+          bot.on('health', () => this.observe(agent, bot));
+          await waitForBot(bot, signal);
+          bot.inventory.on('updateSlot', () => this.observe(agent, bot));
+          agent.action = 'Ready';
+        });
+        await Promise.all(connections);
+      }
+      signal.throwIfAborted();
+      if (this.config.pvp.enabled && this.config.pvp.graceSeconds > 0) {
+        await this.minecraft.batch([
+          'team add ' + shield,
+          'team modify ' + shield + ' friendlyFire false',
+          ...this.agents.map(agent => 'team join ' + shield + ' ' + agent.username),
+        ]);
+      }
+      signal.throwIfAborted();
+      await this.minecraft.batch([
+        ...this.agents.map(agent => 'gamemode survival ' + agent.username),
+        'tick rate ' + this.tickRate,
+      ]);
+      signal.throwIfAborted();
+      this.pvpActive = this.config.pvp.enabled && this.config.pvp.graceSeconds === 0;
+      this.activity = new AbortController();
+      this.phase = 'running';
+      this.clock.resume();
+      this.record('running');
+      this.timer = setInterval(() => this.advance(), 200);
+      if (this.localBots) for (const agent of this.agents) {
+        const bot = this.bots.get(agent.id);
+        const task = controlAgent(bot, agent, this.agentContext(agent), this.model, signal)
+          .catch(error => { agent.action = 'Controller stopped'; agent.detail = error.message; });
+        this.controllers.push(task);
+      }
+    } catch (error) {
+      if (!signal.aborted) await this.exclusive(() => this.finish('failed', error));
+    }
+  }
+
+  advance() {
+    if (this.phase !== 'running') return;
+    for (const agent of this.agents) this.observe(agent, this.bots.get(agent.id));
+    if (!this.config.pvp.enabled || this.pvpActive || this.activatingPvp ||
+      this.clock.elapsed() < this.config.pvp.graceSeconds * 1000) return;
+    this.activatingPvp = true;
+    this.exclusive(async () => {
+      if (this.phase !== 'running' || this.pvpActive) return;
+      await this.minecraft.batch(['team remove ' + shield]);
+      this.pvpActive = true;
+      this.record('pvp-active');
+    }).catch(error => this.exclusive(() => this.finish('failed', error)))
+      .catch(console.error)
+      .finally(() => { this.activatingPvp = false; });
+  }
+
+  async pause() {
+    if (this.phase !== 'running') throw new Error('The run is not running.');
+    this.clock.pause();
+    this.phase = 'paused';
+    this.activity.abort();
+    for (const bot of this.bots.values()) {
+      stopControls(bot);
+      bot.physicsEnabled = false;
+    }
+    await this.minecraft.batch(['tick freeze']);
+    this.record('paused');
+  }
+
+  async resume() {
+    if (this.phase !== 'paused') throw new Error('The run is not paused.');
+    await this.minecraft.batch(['tick unfreeze']);
+    for (const bot of this.bots.values()) bot.physicsEnabled = true;
+    this.activity = new AbortController();
+    this.clock.resume();
+    this.phase = 'running';
+    this.record('resumed');
+  }
+
+  async setTickRate(rate) {
+    if (!['running', 'paused'].includes(this.phase)) throw new Error('Start a run before changing the tick speed.');
+    await this.minecraft.batch(['tick rate ' + rate]);
+    this.tickRate = rate;
+    this.record('tick-rate', { rate });
+  }
+
+  async finish(phase, error) {
+    if (this.lifetime.signal.aborted) return;
+    this.phase = 'stopping';
+    this.clock.pause();
+    this.error = error?.message ?? null;
+    clearInterval(this.timer);
+    this.lifetime.abort();
+    this.activity?.abort();
+    for (const bot of this.bots.values()) {
+      stopControls(bot);
+      bot.end();
+    }
+    await Promise.allSettled(this.controllers);
+    try {
+      await this.minecraft.stop();
+    } catch (stopError) {
+      this.error ??= stopError.message;
+    }
+    this.phase = this.error ? 'failed' : phase;
+    this.record(this.phase, { error: this.error });
+    if (this.log) await new Promise(resolve => this.log.end(resolve));
+  }
+
+  observe(agent, bot) {
+    if (this.phase !== 'running' || !agent.connected || !bot?.entity) return;
+    const team = this.teams.find(item => item.id === agent.team);
+    for (const goal of observedGoals(bot)) {
+      if (!this.config.goals.includes(goal) || team.progress[goal]) continue;
+      const hit = { agent: agent.name, elapsedMs: Math.floor(this.clock.elapsed()) };
+      team.progress[goal] = hit;
+      this.record('goal', { team: team.id, goal, ...hit });
+    }
+  }
+
+  agentContext(agent) {
+    const team = this.teams.find(item => item.id === agent.team);
+    const flags = this.config.chat;
+    return {
+      phaseSignal: () => this.phase === 'running' ? this.activity.signal : null,
+      pendingGoals: () => this.config.goals.filter(goal => !team.progress[goal]),
+      teammates: () => team.agents.filter(item => item.id !== agent.id).map(item => item.name),
+      chatChannels: ['team', 'all'].filter(channel => flags[channel]),
+      chat: (channel, body) => this.sendChat(agent, channel, body),
+      messages: () => this.chat.filter(message => message.channel === 'all' || message.team === agent.team).slice(-16)
+        .map(({ channel, sender, text }) => ({ channel, sender, text })),
+      canAttack: username => this.pvpActive && this.phase === 'running' && this.byUsername.has(username),
+      pvp: () => this.pvpActive,
+      playerName: username => this.byUsername.get(username)?.name ?? 'Spectator',
+    };
+  }
+
+  sendChat(agent, channel, body) {
+    if (this.phase !== 'running') throw new Error('The run is paused or stopped.');
+    if (!['team', 'all'].includes(channel) || !this.config.chat[channel]) throw new Error('That chat channel is disabled.');
+    if (typeof body !== 'string') throw new Error('Provide a message.');
+    const text = body.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 240);
+    if (!text) throw new Error('Provide a message.');
+    const message = {
+      id: this.nextMessage++, channel, team: agent.team, sender: agent.name, text,
+      elapsedMs: Math.floor(this.clock.elapsed()),
+    };
+    this.chat.push(message);
+    if (this.chat.length > 250) this.chat.shift();
+    this.record('chat', message);
+  }
+
+  camera(id, view) {
+    const bot = this.bots.get(id);
+    return bot?.entity && bot.cameraView === view && ['running', 'paused'].includes(this.phase) ? bot : null;
+  }
+
+  snapshot() {
+    const elapsedMs = Math.floor(this.clock.elapsed());
+    const pvpStatus = !this.config.pvp.enabled ? 'off' : this.pvpActive ? 'active' : 'grace';
+    return {
+      id: this.id, phase: this.phase, error: this.error, logError: this.logError,
+      seed: this.config.world.resolvedSeed, goals: this.config.goals, elapsedMs,
+      tickRate: this.tickRate, chat: this.chat, chatSettings: this.config.chat,
+      pvp: { status: pvpStatus, remainingSeconds: pvpStatus === 'grace' ? Math.max(0, Math.ceil(this.config.pvp.graceSeconds - elapsedMs / 1000)) : 0 },
+      teams: this.teams.map(({ id, name, progress }) => ({ id, name, progress })),
+      agents: this.agents.map(({ id, username, name, team, connected, action, detail }) => {
+        const bot = this.bots.get(id);
+        return {
+          id, username, name, team, action, detail, connected,
+          dimension: bot?.game?.dimension, health: bot?.health, food: bot?.food,
+          view: connected && bot?.entity && ['running', 'paused'].includes(this.phase) ? bot.cameraView : null,
+        };
+      }),
+    };
+  }
+}

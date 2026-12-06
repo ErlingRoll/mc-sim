@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { test } from 'node:test';
+import { defaults, readConfig } from '../config.mjs';
+import { checkSetup } from '../minecraft.mjs';
+import { Run } from '../run.mjs';
+
+async function until(predicate, description, timeout = 15_000) {
+  const end = performance.now() + timeout;
+  do {
+    if (predicate()) return;
+    await delay(100);
+  } while (performance.now() < end);
+  assert.fail('Timed out: ' + description);
+}
+
+test('vanilla server enforces grace and reports actual chat, health and goals', { timeout: 240_000 }, async t => {
+  await checkSetup();
+  const observed = new Map();
+  const fixture = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const { messages } = JSON.parse(Buffer.concat(chunks));
+    const state = JSON.parse(messages.at(-1).content);
+    observed.set(state.name, { state, messages });
+    const action = state.previous.length || !state.chatChannels.includes('team')
+      ? { action: 'wait' }
+      : { action: 'chat', channel: 'team', text: 'Fixture message from ' + state.name };
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(action) } }] }));
+  });
+  fixture.listen(0, '127.0.0.1');
+  await once(fixture, 'listening');
+  t.after(() => new Promise(resolve => fixture.close(resolve)));
+  const input = structuredClone(defaults);
+  input.teams[0].agents = [{ name: 'Cedar', instructions: 'Wait near spawn.' }];
+  input.teams[1].agents = [{ name: 'Brook', instructions: '' }];
+  input.world = { mode: 'seeded', seed: '6040928' };
+  input.pvp = { enabled: true, graceSeconds: 8 };
+  input.goals = ['nether', 'end', 'trident'];
+  const port = Number(process.env.MC_SIM_TEST_PORT || '25579');
+  const dir = await mkdtemp(join(tmpdir(), 'mc-sim-test-'));
+  const run = new Run(readConfig(input, { modelReady: true }), {
+    port, stateDir: dir,
+    model: { name: 'fictional', url: new URL('http://127.0.0.1:' + fixture.address().port + '/chat/completions') },
+  });
+  t.after(() => run.exclusive(() => run.finish('stopped')));
+  await run.start();
+  assert.equal(run.phase, 'running', run.error);
+  assert.equal(run.snapshot().pvp.status, 'grace');
+  const [cedar, brook] = [...run.bots.values()];
+  await run.minecraft.batch([
+    'gamerule doMobSpawning false',
+    'execute at SimAgent1 run fill ~-3 180 ~-3 ~3 180 ~3 minecraft:stone',
+    'execute at SimAgent1 run tp SimAgent1 ~ 181 ~',
+    'execute at SimAgent1 run tp SimAgent2 ~1 ~ ~',
+  ]);
+  const hit = () => cedar.attack(cedar.players.SimAgent2.entity);
+  await until(() => cedar.players.SimAgent2?.entity?.position.y === 181 && cedar.entity.position.y === 181, 'agents close together');
+  hit();
+  const before = brook.health;
+  await delay(350);
+  assert.equal(brook.health, before, 'PvP damage while grace is active');
+
+  await run.exclusive(() => run.pause());
+  const paused = run.snapshot();
+  await delay(1150);
+  assert.equal(run.snapshot().elapsedMs, paused.elapsedMs);
+  assert.deepEqual(run.snapshot().pvp, paused.pvp);
+  await run.exclusive(() => run.setTickRate(35));
+  assert.equal(run.snapshot().tickRate, 35);
+  await run.exclusive(() => run.resume());
+  await until(() => run.snapshot().pvp.status === 'active', 'PvP activation');
+  hit();
+  await until(() => brook.health < before, 'PvP damage after grace');
+  await until(() => run.snapshot().chat.length === 2 && observed.get('Cedar')?.state.messages.length, 'model chat');
+  assert.equal(observed.get('Cedar').state.messages.some(message => message.sender === 'Brook'), false);
+  assert.match(observed.get('Cedar').messages[1].content, /Wait near spawn/);
+  assert.equal(observed.get('Brook').messages.length, 2);
+
+  const view = cedar.cameraView;
+  assert.equal(run.camera('agent-1', view), cedar);
+  await run.minecraft.batch(['give SimAgent1 minecraft:trident', 'execute in minecraft:the_nether run tp SimAgent1 0 100 0']);
+  await until(() => run.snapshot().teams[0].progress.trident && run.snapshot().teams[0].progress.nether, 'Nether and trident goals');
+  assert.equal(run.camera('agent-1', view), null);
+  await run.minecraft.batch(['execute in minecraft:the_end run tp SimAgent1 0 100 0']);
+  await until(() => run.snapshot().teams[0].progress.end, 'End goal');
+  assert.deepEqual(run.snapshot().teams[1].progress, {});
+  await run.exclusive(() => run.finish('stopped'));
+  assert.equal(run.phase, 'stopped');
+  const events = await readFile(join(run.dir, 'events.ndjson'), 'utf8');
+  assert.match(events, /"type":"pvp-active"/);
+  assert.match(events, /"goal":"end"/);
+});
