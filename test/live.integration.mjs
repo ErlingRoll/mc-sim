@@ -22,11 +22,13 @@ async function until(predicate, description, timeout = 15_000) {
 test('vanilla server enforces grace and reports actual chat, health and goals', { timeout: 240_000 }, async t => {
   await checkSetup();
   const observed = new Map();
+  const initialPvP = new Map();
   const fixture = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const { messages } = JSON.parse(Buffer.concat(chunks));
     const state = JSON.parse(messages.at(-1).content);
+    if (!initialPvP.has(state.name)) initialPvP.set(state.name, state.pvp);
     observed.set(state.name, { state, messages });
     const action = state.previous.length || !state.chatChannels.includes('team')
       ? { action: 'wait' }
@@ -76,6 +78,12 @@ test('vanilla server enforces grace and reports actual chat, health and goals', 
   assert.equal(run.snapshot().tickRate, 35);
   await run.exclusive(() => run.resume());
   await until(() => run.snapshot().pvp.status === 'active', 'PvP activation');
+  for (const name of ['Cedar', 'Brook']) {
+    assert.equal(initialPvP.get(name).status, 'grace');
+    assert.ok(initialPvP.get(name).remainingSeconds > 0 && initialPvP.get(name).remainingSeconds <= 8);
+  }
+  await until(() => ['Cedar', 'Brook'].every(name => observed.get(name)?.state.pvp.status === 'active'), 'both models see PvP activate');
+  assert.equal(observed.get('Cedar').state.pvp.remainingSeconds, 0);
   hit();
   await until(() => brook.health < before, 'PvP damage after grace');
   await until(() => run.snapshot().chat.length === 2 && observed.get('Cedar')?.state.messages.length, 'model chat');

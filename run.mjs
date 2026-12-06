@@ -226,7 +226,7 @@ export class Run {
       messages: () => this.chat.filter(message => message.channel === 'all' || message.team === agent.team).slice(-16)
         .map(({ channel, sender, text }) => ({ channel, sender, text })),
       canAttack: username => this.pvpActive && this.phase === 'running' && this.byUsername.has(username),
-      pvp: () => this.pvpActive,
+      pvp: () => this.pvpState(),
       playerName: username => this.byUsername.get(username)?.name ?? 'Spectator',
     };
   }
@@ -251,14 +251,19 @@ export class Run {
     return bot?.entity && bot.cameraView === view && ['running', 'paused'].includes(this.phase) ? bot : null;
   }
 
+  pvpState(elapsedMs = this.clock.elapsed()) {
+    const status = !this.config.pvp.enabled ? 'off' : this.pvpActive ? 'active' : 'grace';
+    const remainingSeconds = status === 'grace' ? Math.max(0, Math.ceil(this.config.pvp.graceSeconds - elapsedMs / 1000)) : 0;
+    return { status, remainingSeconds };
+  }
+
   snapshot() {
     const elapsedMs = Math.floor(this.clock.elapsed());
-    const pvpStatus = !this.config.pvp.enabled ? 'off' : this.pvpActive ? 'active' : 'grace';
     return {
       id: this.id, phase: this.phase, error: this.error, logError: this.logError,
       seed: this.config.world.resolvedSeed, goals: this.config.goals, elapsedMs,
       tickRate: this.tickRate, chat: this.chat, chatSettings: this.config.chat,
-      pvp: { status: pvpStatus, remainingSeconds: pvpStatus === 'grace' ? Math.max(0, Math.ceil(this.config.pvp.graceSeconds - elapsedMs / 1000)) : 0 },
+      pvp: this.pvpState(elapsedMs),
       teams: this.teams.map(({ id, name, progress }) => ({ id, name, progress })),
       agents: this.agents.map(({ id, username, name, team, connected, action, detail }) => {
         const bot = this.bots.get(id);

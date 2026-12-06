@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { defaults, minecraftSeed, readConfig } from '../config.mjs';
 import { decisionMessages, modelFromEnvironment } from '../model.mjs';
 import { ActiveClock, Run, observedGoals } from '../run.mjs';
+import { survivalDecision } from '../strategy.mjs';
 
 const config = () => structuredClone(defaults);
 
@@ -44,6 +45,38 @@ test('pause excludes elapsed time from PvP grace', () => {
   clock.resume();
   now += 2500;
   assert.equal(clock.elapsed(), 4000);
+});
+
+test('agents see the same grace countdown and PvP status as the dashboard', () => {
+  let now = 0;
+  const input = config();
+  input.pvp = { enabled: true, graceSeconds: 15 };
+  const run = new Run(readConfig(input), { port: 25568, stateDir: '.', model: null });
+  run.clock = new ActiveClock(() => now);
+  const agent = run.agentContext(run.agents[0]);
+  run.clock.resume();
+  now = 4100;
+  assert.deepEqual(agent.pvp(), { status: 'grace', remainingSeconds: 11 });
+  assert.deepEqual(agent.pvp(), run.snapshot().pvp);
+  run.clock.pause();
+  now = 25_000;
+  assert.deepEqual(agent.pvp(), { status: 'grace', remainingSeconds: 11 });
+  run.pvpActive = true;
+  assert.deepEqual(agent.pvp(), { status: 'active', remainingSeconds: 0 });
+  run.config.pvp.enabled = false;
+  assert.deepEqual(agent.pvp(), { status: 'off', remainingSeconds: 0 });
+});
+
+test('built-in agents prepare for nearby opponents during grace and attack only after it ends', () => {
+  const state = {
+    items: { stone_sword: 1, stone_pickaxe: 1 }, nearby: [{ type: 'player', player: 'Rival', distance: 5, id: 22 }],
+    pendingGoals: [], chatChannels: [], teammates: [], dimension: 'overworld', health: 20, food: 20, blocks: [],
+  };
+  const decision = pvp => survivalDecision({}, { ...state, pvp }, [], 15);
+  assert.deepEqual(decision({ status: 'grace', remainingSeconds: 20 }), { action: 'equip', item: 'stone_sword' });
+  assert.deepEqual(decision({ status: 'grace', remainingSeconds: 21 }), { action: 'explore' });
+  assert.deepEqual(decision({ status: 'active', remainingSeconds: 0 }), { action: 'attack', entity: 22 });
+  assert.deepEqual(decision({ status: 'off', remainingSeconds: 0 }), { action: 'explore' });
 });
 
 test('goals come from observed dimension and inventory', () => {

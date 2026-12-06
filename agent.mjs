@@ -146,7 +146,7 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
         }
       }
     }
-    if (phaseSignal.aborted) continue;
+    if (phaseSignal.aborted || state.pvp.status !== context.pvp().status) continue;
     action ??= survivalDecision(bot, state, recent, attempt);
     agent.action = [action.action.replaceAll('_', ' '), action.item].filter(value => typeof value === 'string').join(' ').slice(0, 100);
     if (!agent.detail.startsWith('Model unavailable:') || agent.instructions || !model) agent.detail = '';

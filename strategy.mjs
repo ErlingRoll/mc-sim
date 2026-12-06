@@ -8,7 +8,7 @@ const woodRecipes = { oak: 'oak', birch: 'birch', spruce: 'spruce', jungle: 'jun
 const choose = (action, item, options = {}) => ({ action, ...(item ? { item } : {}), ...options });
 
 export function survivalDecision(bot, observation, recent, attempt) {
-  const { items, nearby, pendingGoals, chatChannels, dimension, food } = observation;
+  const { items, nearby, pendingGoals, chatChannels, dimension, food, pvp } = observation;
   const last = recent.at(-1);
   const has = name => Boolean(items[name]);
   const visible = name => observation.blocks.some(block => block.name === name);
@@ -43,11 +43,14 @@ export function survivalDecision(bot, observation, recent, attempt) {
   if (hungry) return attack(hungry);
   if (last?.action === 'attack' && !last.success) return explore();
 
-  if (observation.pvp && observation.health >= 14 && stack(/_sword$/) && attempt % 5 === 0) {
-    const opponent = nearby.find(entity => entity.type === 'player' && entity.player !== 'Spectator' &&
-      !observation.teammates.includes(entity.player) && entity.distance <= 8);
-    if (opponent) return attack(opponent);
+  const opponent = nearby.find(entity => entity.type === 'player' && entity.player !== 'Spectator' &&
+    !observation.teammates.includes(entity.player) && entity.distance <= 8);
+  if (opponent && pvp.status === 'grace' && pvp.remainingSeconds <= 20 && attempt % 3 === 0) {
+    const weapon = stack(/_sword$/) ?? stack(/_axe$/);
+    if (weapon && bot.heldItem?.name !== weapon) return chooseFresh('equip', weapon);
+    if (!weapon && has('stick') && itemCount(planks) >= 2 && visible('crafting_table')) return chooseFresh('craft', 'wooden_sword');
   }
+  if (opponent && pvp.status === 'active' && observation.health >= 14 && stack(/_sword$/) && attempt % 5 === 0) return attack(opponent);
 
   const netherGoal = pendingGoals.includes('nether') || pendingGoals.includes('end');
   if (dimension === 'overworld' && netherGoal && visible('nether_portal') && (!has('blaze_rod') || pendingGoals.includes('nether'))) {

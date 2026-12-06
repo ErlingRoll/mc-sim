@@ -30,6 +30,8 @@ The dashboard and Minecraft both listen on the loopback interface. You can join 
 
 With a blank instructions field and no model selected, agents use a built-in survival policy that responds to their inventory, health, nearby world and unfinished goals. It can gather, craft, explore, fight mobs and work toward progression. Completing long survival goals depends on the terrain and the agents' decisions.
 
+At each decision, agents see whether PvP is off for the run, active, or still in grace, with seconds remaining. Model-driven agents can plan around that countdown. The built-in policy can prepare a weapon when a rival is nearby and grace is about to end.
+
 Connect an OpenAI-compatible chat completions server to use natural-language instructions or model-driven planning. For example, set these in PowerShell before launching:
 
 ```powershell
