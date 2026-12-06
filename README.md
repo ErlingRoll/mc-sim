@@ -47,7 +47,7 @@ $env:MC_SIM_OPENAI_API_KEY = Read-Host -MaskInput 'OpenAI API key'
 npm.cmd start
 ```
 
-In **Agent setup → Agent model**, choose **OpenAI**, then select one of the available text models. The chosen model controls every agent in that run, and the Monitor shows its name. The launcher uses the key to [list models](https://developers.openai.com/api/reference/resources/models/methods/list) and [generate agent decisions](https://developers.openai.com/api/reference/resources/responses/methods/create). Each running agent can make repeated billable model calls. The launcher keeps the key on the server and sends relevant in-game observations to that model. If a model request fails, the agent displays the problem and waits to retry.
+In **Agent setup → Agent model**, choose **OpenAI**, then select one of the available text models. The chosen model controls every agent in that run, and the Monitor shows its name. The launcher uses the key to [list models](https://developers.openai.com/api/reference/resources/models/methods/list) and [generate agent decisions](https://developers.openai.com/api/reference/resources/responses/methods/create). Each running agent can make repeated billable model calls. The launcher keeps the key on the server and sends relevant in-game observations to that model. When OpenAI throttles requests, agents share a cooldown and honor the server's retry delay. The Monitor distinguishes a temporary rate limit from a quota or spend limit that requires action.
 
 ### Use a configured model server
 

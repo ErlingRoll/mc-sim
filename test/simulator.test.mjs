@@ -5,6 +5,7 @@ import { decisionMessages, modelDecision, modelFromEnvironment, openAIFromEnviro
 import { ActiveClock, Run, observedGoals } from '../run.mjs';
 import { survivalDecision } from '../strategy.mjs';
 import { createExplorer } from '../exploration.mjs';
+import { OpenAIRate } from '../openai-rate.mjs';
 
 const config = () => structuredClone(defaults);
 
@@ -160,4 +161,46 @@ test('built-in and configured controllers preserve the previous defaults', async
   assert.equal(await selectController({ provider: 'builtin' }, configured, null), null);
   assert.equal(await selectController({ provider: 'configured' }, configured, null), configured);
   await assert.rejects(selectController({ provider: 'openai', model: 'gpt-6-luna' }, configured, null), /MC_SIM_OPENAI_API_KEY/);
+});
+
+test('OpenAI agents share the server retry delay and resume one request at a time', async t => {
+  let now = 1_000;
+  let calls = 0;
+  const rate = new OpenAIRate(() => now);
+  const model = { api: 'responses', name: 'fixture', url: 'http://127.0.0.1/responses', rate };
+  const active = new AbortController();
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    if (calls === 1) return Response.json({ error: { code: 'rate_limit_exceeded', type: 'requests' } }, {
+      status: 429, headers: { 'retry-after': '6', 'x-ratelimit-limit-requests': '10' },
+    });
+    return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: '{"action":"wait"}' }] }] });
+  });
+
+  await assert.rejects(modelDecision(model, '', {}, active.signal), /request rate limit reached/);
+  assert.equal(rate.nextStart, now + 6_000);
+  const otherAgent = new AbortController();
+  const waiting = modelDecision(model, '', {}, otherAgent.signal);
+  otherAgent.abort();
+  await assert.rejects(waiting, { name: 'AbortError' });
+  assert.equal(calls, 1);
+  now += 6_000;
+  assert.deepEqual(await modelDecision(model, '', {}, active.signal), { action: 'wait' });
+  assert.equal(calls, 2);
+  assert.equal(rate.nextStart, now + 6_000);
+});
+
+test('OpenAI quota errors block further requests for the run', async t => {
+  let calls = 0;
+  const run = new Run(readConfig(config()), {
+    port: 25568, stateDir: '.', model: { api: 'responses', name: 'fixture', url: 'http://127.0.0.1/responses' },
+  });
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    return Response.json({ error: { code: 'credit_balance_exhausted', type: 'insufficient_quota' } }, { status: 429 });
+  });
+  const signal = new AbortController().signal;
+  await assert.rejects(modelDecision(run.agentModel, '', {}, signal), /quota or spend limit/);
+  await assert.rejects(modelDecision(run.agentModel, '', {}, signal), /quota or spend limit/);
+  assert.equal(calls, 1);
 });

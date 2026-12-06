@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { openBot, controlAgent, waitForBot } from './agent.mjs';
 import { stopControls } from './actions.mjs';
 import { Minecraft } from './minecraft.mjs';
+import { OpenAIRate } from './openai-rate.mjs';
 
 const shield = 'sim_grace';
 
@@ -38,6 +39,7 @@ export class Run {
     this.config = config;
     this.port = port;
     this.model = model;
+    this.agentModel = model?.api === 'responses' ? { ...model, rate: new OpenAIRate() } : model;
     this.localBots = bots;
     this.dir = join(stateDir, this.id);
     this.minecraft = new Minecraft(port, this.dir, {
@@ -126,7 +128,7 @@ export class Run {
       this.timer = setInterval(() => this.advance(), 200);
       if (this.localBots) for (const agent of this.agents) {
         const bot = this.bots.get(agent.id);
-        const task = controlAgent(bot, agent, this.agentContext(agent), this.model, signal)
+        const task = controlAgent(bot, agent, this.agentContext(agent), this.agentModel, signal)
           .catch(error => { agent.action = 'Controller stopped'; agent.detail = error.message; });
         this.controllers.push(task);
       }

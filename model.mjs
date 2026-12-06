@@ -87,6 +87,7 @@ export function decisionMessages(instructions, observation) {
 }
 
 export async function modelDecision(model, instructions, observation, signal) {
+  await model.rate?.wait(signal);
   const messages = decisionMessages(instructions, observation);
   const responses = model.api === 'responses';
   const body = responses ? {
@@ -103,7 +104,10 @@ export async function modelDecision(model, instructions, observation, signal) {
     signal: AbortSignal.any([signal, AbortSignal.timeout(responses ? 30_000 : 15_000)]),
     redirect: 'error',
   });
+  model.rate?.observe(response.headers);
+  if (response.status === 429 && model.rate) throw await model.rate.onLimit(response);
   if (!response.ok) throw new Error('Model returned HTTP ' + response.status + '.');
+  model.rate?.succeeded();
   const data = await response.json();
   const content = responses
     ? data.output?.filter(item => item.type === 'message').flatMap(item => item.content)
