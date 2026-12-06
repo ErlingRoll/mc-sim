@@ -4,6 +4,9 @@ export const goalFlags = {
   nether: 'Enter the Nether',
   end: 'Enter the End',
   trident: 'Obtain a trident',
+  diamond: 'Obtain a diamond',
+  bread: 'Eat bread',
+  enemy_kill: 'Kill an enemy player',
 };
 
 export const limits = {
@@ -89,6 +92,9 @@ export function readConfig(input, { modelReady = false } = {}) {
     throw new Error('Set both chat permissions.');
   }
   if (typeof pvp?.enabled !== 'boolean') throw new Error('Set whether PvP is enabled.');
+  if (goals.includes('enemy_kill') && (!pvp.enabled || roster.length < 2)) {
+    throw new Error('Kill an enemy player requires PvP and at least two teams.');
+  }
   return {
     world: {
       mode: world.mode, seed,

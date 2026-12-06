@@ -100,6 +100,9 @@ function syncSetup() {
   }
   grace.disabled = !settings.pvp.enabled;
   setText(find('goal-count'), settings.goals.length ? settings.goals.length + ' selected' : 'Select at least one');
+  const enemyGoalUnavailable = settings.goals.includes('enemy_kill') &&
+    (!settings.pvp.enabled || settings.teams.length < 2);
+  find('goal-requirement').hidden = !enemyGoalUnavailable;
   const agents = settings.teams.flatMap(team => team.agents);
   const openAISelected = settings.controller.provider === 'openai';
   const configured = settings.controller.provider === 'configured' && Boolean(state.model);
@@ -117,7 +120,7 @@ function syncSetup() {
   setText(find('controller-note'), modelNote);
   find('controller-note').hidden = !modelNote;
   find('retry-models').hidden = !openAISelected || !modelsError || loadingModels;
-  start.disabled = Boolean(busy || state.setupError || inProgress(state.run) || !settings.goals.length ||
+  start.disabled = Boolean(busy || state.setupError || inProgress(state.run) || !settings.goals.length || enemyGoalUnavailable ||
     (openAISelected && !openAIValid) ||
     (seeded && !seed.value.trim()) || (settings.pvp.enabled && (!grace.validity.valid || grace.value === '')) ||
     !settings.teams.length || settings.teams.some(team => !team.name.trim() || !team.agents.length) ||

@@ -49,6 +49,29 @@ test('run settings validate independently selected goals, PvP and instructions',
   assert.throws(() => readConfig(input, { modelReady: true }), /goal flag/);
 });
 
+test('enemy kills require PvP and two teams, while diamond and bread stand alone', () => {
+  const input = config();
+  input.goals = ['diamond', 'bread'];
+  assert.deepEqual(readConfig(input).goals, ['diamond', 'bread']);
+  input.goals.push('enemy_kill');
+  assert.throws(() => readConfig(input), /requires PvP and at least two teams/);
+  input.pvp.enabled = true;
+  assert.deepEqual(readConfig(input).goals, ['diamond', 'bread', 'enemy_kill']);
+  input.teams.pop();
+  assert.throws(() => readConfig(input), /requires PvP and at least two teams/);
+});
+
+test('built-in agents eat bread and mine diamond ore when those are the goals', () => {
+  const state = {
+    items: { bread: 1, iron_pickaxe: 1 }, nearby: [], chatChannels: [], teammates: [],
+    blocks: [{ name: 'deepslate_diamond_ore' }], dimension: 'overworld',
+    food: 19, health: 20, pvp: { status: 'off' },
+  };
+  assert.deepEqual(survivalDecision({}, { ...state, pendingGoals: ['bread'] }, [], 2), { action: 'eat', item: 'bread' });
+  assert.deepEqual(survivalDecision({}, { ...state, pendingGoals: ['diamond'] }, [], 2),
+    { action: 'mine', item: 'deepslate_diamond_ore' });
+});
+
 test('pause excludes elapsed time from PvP grace', () => {
   let now = 400;
   const clock = new ActiveClock(() => now);
@@ -95,10 +118,12 @@ test('built-in agents prepare for nearby opponents during grace and attack only 
 });
 
 test('goals come from observed dimension and inventory', () => {
-  const bot = { game: { dimension: 'the_nether' }, inventory: { items: () => [{ name: 'stick' }, { name: 'trident' }] } };
-  assert.deepEqual(observedGoals(bot), ['nether', 'trident']);
+  const bot = { game: { dimension: 'the_nether' }, inventory: { items: () => [
+    { name: 'bread' }, { name: 'trident' }, { name: 'diamond' },
+  ] } };
+  assert.deepEqual(observedGoals(bot), ['nether', 'trident', 'diamond']);
   bot.game.dimension = 'minecraft:the_end';
-  assert.deepEqual(observedGoals(bot), ['end', 'trident']);
+  assert.deepEqual(observedGoals(bot), ['end', 'trident', 'diamond']);
 });
 
 test('the scoreboard combines progress while each agent observes its own completed goals', () => {

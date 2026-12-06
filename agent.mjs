@@ -10,7 +10,7 @@ import { createExplorer } from './exploration.mjs';
 import { AgentMemory } from './agent-memory.mjs';
 import { goalFlags } from './config.mjs';
 
-const landmarks = /(?:_log|_stem|_ore|portal|crafting_table|furnace|obsidian|^water$|^lava$|^gravel$|^stone$|^chest$)/;
+const landmarks = /(?:_log|_stem|_ore|portal|crafting_table|furnace|obsidian|^water$|^lava$|^gravel$|^stone$|^chest$|^wheat$|^hay_block$)/;
 const bareEntityName = entity => entity.name || entity.type;
 const point = position => position.toArray().map(value => Math.round(value * 10) / 10);
 const landmarkIds = new WeakMap();

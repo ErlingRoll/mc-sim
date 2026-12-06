@@ -191,3 +191,75 @@ test('vanilla server enforces grace and reports actual chat, plans, health and g
   assert.match(events, /"type":"pvp-active"/);
   assert.match(events, /"goal":"end"/);
 });
+
+test('Minecraft confirms bread eaten and enemy kills separately from inventory and friendly deaths', { timeout: 240_000 }, async t => {
+  await checkSetup();
+  const fixture = createServer((request, response) => {
+    request.resume();
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ choices: [{ message: { content: '{"action":"wait"}' } }] }));
+  });
+  fixture.listen(0, '127.0.0.1');
+  await once(fixture, 'listening');
+  const input = structuredClone(defaults);
+  input.goals = ['diamond', 'bread', 'enemy_kill'];
+  input.pvp.enabled = true;
+  input.teams[1].agents.pop();
+  input.world = { mode: 'seeded', seed: '6040928' };
+  const dir = await mkdtemp(join(tmpdir(), 'mc-sim-goals-test-'));
+  const run = new Run(readConfig(input, { modelReady: true }), {
+    port: Number(process.env.MC_SIM_TEST_PORT || '25579'),
+    stateDir: dir,
+    model: { name: 'fictional', url: new URL('http://127.0.0.1:' + fixture.address().port + '/chat/completions') },
+  });
+  t.after(async () => {
+    await run.exclusive(() => run.finish('stopped'));
+    await new Promise(resolve => fixture.close(resolve));
+  });
+  await run.start();
+  assert.equal(run.phase, 'running', run.error);
+  const [cedar, ember, brook] = [...run.bots.values()];
+  const progress = () => run.snapshot().teams[0].progress;
+
+  await run.minecraft.batch([
+    'gamerule doMobSpawning false',
+    'execute at SimAgent1 run fill ~-5 180 ~-5 ~5 180 ~5 minecraft:stone',
+    'execute at SimAgent1 run tp SimAgent1 ~ 181 ~',
+    'execute at SimAgent1 run tp SimAgent2 ~1 ~ ~',
+    'execute at SimAgent1 run tp SimAgent3 ~2 ~ ~',
+    'give SimAgent1 minecraft:diamond',
+    'give SimAgent1 minecraft:bread',
+    'effect give SimAgent1 minecraft:hunger 6 99 true',
+  ]);
+  await until(() => progress().diamond && cedar.food <= 15, 'diamond detected and hunger available');
+  assert.equal(progress().diamond.agent, 'Cedar');
+  assert.equal(progress().bread, undefined);
+  await run.minecraft.batch(['effect clear SimAgent1 minecraft:hunger']);
+  await cedar.equip(cedar.inventory.items().find(item => item.name === 'bread'), 'hand');
+  await cedar.consume();
+  await until(() => progress().bread, 'bread consumption goal');
+  assert.equal(progress().bread.agent, 'Cedar');
+
+  const deathTimeout = AbortSignal.timeout(10_000);
+  const teammateDeath = once(ember, 'death', { signal: deathTimeout });
+  const environmentalDeath = once(brook, 'death', { signal: deathTimeout });
+  await run.minecraft.batch([
+    'damage SimAgent2 100 minecraft:player_attack by SimAgent1',
+    'kill SimAgent3',
+  ]);
+  await Promise.all([teammateDeath, environmentalDeath]);
+  assert.equal(progress().enemy_kill, undefined);
+
+  await until(() => brook.isAlive && brook.health > 0, 'rival respawned');
+  await run.minecraft.batch([
+    'execute at SimAgent1 run tp SimAgent3 ~2 ~ ~',
+    'attribute SimAgent1 minecraft:attack_damage base set 30',
+  ]);
+  await until(() => cedar.players.SimAgent3?.entity?.position.y === 181, 'rival within melee range');
+  const rivalDeath = once(brook, 'death', { signal: AbortSignal.timeout(10_000) });
+  cedar.attack(cedar.players.SimAgent3.entity);
+  await rivalDeath;
+  await until(() => progress().enemy_kill, 'enemy kill goal');
+  assert.equal(progress().enemy_kill.agent, 'Cedar');
+  assert.deepEqual(run.snapshot().teams[1].progress, {});
+});

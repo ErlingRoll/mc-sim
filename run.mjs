@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { agentInventory, openBot, controlAgent, waitForBot } from './agent.mjs';
 import { stopControls } from './actions.mjs';
 import { Minecraft } from './minecraft.mjs';
+import { goalMessage, goalTeamCommands, installGoalPack } from './goal-pack.mjs';
 import { OpenAIRate } from './openai-rate.mjs';
 
 const shield = 'sim_grace';
@@ -29,7 +30,9 @@ export function observedGoals(bot) {
   const dimension = bot.game?.dimension?.replace(/^minecraft:/, '');
   if (dimension === 'the_nether' || dimension === 'nether') found.push('nether');
   if (dimension === 'the_end' || dimension === 'end') found.push('end');
-  if (bot.inventory?.items().some(item => item.name === 'trident')) found.push('trident');
+  const items = bot.inventory?.items() ?? [];
+  if (items.some(item => item.name === 'trident')) found.push('trident');
+  if (items.some(item => item.name === 'diamond')) found.push('diamond');
   return found;
 }
 
@@ -94,6 +97,8 @@ export class Run {
       this.log.on('error', error => { this.logError = error.message; });
       this.record('world', { seed: this.config.world.resolvedSeed, goals: this.config.goals, pvp: this.config.pvp,
         chat: this.config.chat, model: this.model?.name ?? null });
+      await installGoalPack(this.dir, this.id, this.config);
+      signal.throwIfAborted();
       await this.minecraft.start(signal);
       signal.throwIfAborted();
       if (this.localBots) {
@@ -102,6 +107,11 @@ export class Run {
           this.bots.set(agent.id, bot);
           bot.on('game', () => this.observe(agent, bot));
           bot.on('health', () => this.observe(agent, bot));
+          bot.on('messagestr', (text, position) => {
+            if (position !== 'system') return;
+            if (text === goalMessage(this.id, 'bread')) this.completeGoal(agent, 'bread');
+            if (this.pvpActive && text === goalMessage(this.id, 'enemy_kill')) this.completeGoal(agent, 'enemy_kill');
+          });
           await waitForBot(bot, signal);
           bot.inventory.on('updateSlot', () => this.observe(agent, bot));
           agent.action = 'Ready';
@@ -118,6 +128,7 @@ export class Run {
       }
       signal.throwIfAborted();
       await this.minecraft.batch([
+        ...(this.config.goals.includes('enemy_kill') ? goalTeamCommands(this.teams) : []),
         ...this.agents.map(agent => 'gamemode survival ' + agent.username),
         'tick rate ' + this.tickRate,
       ]);
@@ -210,15 +221,18 @@ export class Run {
 
   observe(agent, bot) {
     if (this.phase !== 'running' || !agent.connected || !bot?.entity) return;
+    for (const goal of observedGoals(bot)) this.completeGoal(agent, goal);
+  }
+
+  completeGoal(agent, goal) {
+    if (!['running', 'paused'].includes(this.phase) || !agent.connected ||
+      !this.config.goals.includes(goal) || agent.achievedGoals.has(goal)) return;
+    agent.achievedGoals.add(goal);
     const team = this.teams.find(item => item.id === agent.team);
-    for (const goal of observedGoals(bot)) {
-      if (!this.config.goals.includes(goal)) continue;
-      agent.achievedGoals.add(goal);
-      if (team.progress[goal]) continue;
-      const hit = { agent: agent.name, elapsedMs: Math.floor(this.clock.elapsed()) };
-      team.progress[goal] = hit;
-      this.record('goal', { team: team.id, goal, ...hit });
-    }
+    if (team.progress[goal]) return;
+    const hit = { agent: agent.name, elapsedMs: Math.floor(this.clock.elapsed()) };
+    team.progress[goal] = hit;
+    this.record('goal', { team: team.id, goal, ...hit });
   }
 
   agentContext(agent) {

@@ -29,9 +29,11 @@ export function survivalDecision(bot, observation, recent, attempt) {
       channel: chatChannels.includes('team') ? 'team' : 'all',
       text: pendingGoals.length ? 'I’m working toward ' + pendingGoals.map(goal => ({
         nether: 'the Nether', end: 'the End', trident: 'a trident',
+        diamond: 'a diamond', bread: 'eating bread', enemy_kill: 'defeating a rival',
       })[goal]).join(', ') + '.' : 'I completed the selected goals.',
     });
   }
+  if (pendingGoals.includes('bread') && food < 20 && has('bread')) return chooseFresh('eat', 'bread');
   if (food < 16 && Object.keys(items).some(name => bot.registry.foodsByName[name] && !['rotten_flesh', 'spider_eye', 'pufferfish', 'poisonous_potato'].includes(name))) {
     return chooseFresh('eat', undefined);
   }
@@ -50,7 +52,13 @@ export function survivalDecision(bot, observation, recent, attempt) {
     if (weapon && bot.heldItem?.name !== weapon) return chooseFresh('equip', weapon);
     if (!weapon && has('stick') && itemCount(planks) >= 2 && visible('crafting_table')) return chooseFresh('craft', 'wooden_sword');
   }
-  if (opponent && pvp.status === 'active' && observation.health >= 14 && stack(/_sword$/) && attempt % 5 === 0) return attack(opponent);
+  if (opponent && pvp.status === 'active' && observation.health >= 14 &&
+    (pendingGoals.includes('enemy_kill') || attempt % 5 === 0)) {
+    if (stack(/_sword$/)) return attack(opponent);
+    if (pendingGoals.includes('enemy_kill') && has('stick') && itemCount(planks) >= 2 && visible('crafting_table')) {
+      return chooseFresh('craft', 'wooden_sword');
+    }
+  }
 
   const netherGoal = pendingGoals.includes('nether') || pendingGoals.includes('end');
   if (dimension === 'overworld' && netherGoal && visible('nether_portal') && (!has('blaze_rod') || pendingGoals.includes('nether'))) {
@@ -82,6 +90,21 @@ export function survivalDecision(bot, observation, recent, attempt) {
     if (tree) return chooseFresh('mine', tree.name);
   }
 
+  if (pendingGoals.includes('bread') && !has('bread')) {
+    if ((items.wheat ?? 0) >= 3) {
+      if (visible('crafting_table')) return chooseFresh('craft', 'bread');
+      if (has('crafting_table')) return chooseFresh('place', 'crafting_table');
+      if (itemCount(planks) >= 4) return craft('crafting_table');
+    }
+    if (has('hay_block')) return chooseFresh('craft', 'wheat');
+    if (visible('hay_block')) return chooseFresh('mine', 'hay_block');
+    const crop = observation.blocks.find(block => block.name === 'wheat' && block.properties?.age === 7);
+    if (crop) {
+      const [x, y, z] = crop.position;
+      return choose('mine', 'wheat', { x, y, z });
+    }
+  }
+
   if (dimension === 'the_nether' && pendingGoals.includes('end')) {
     const target = nearby.find(entity => entity.name === 'blaze' || entity.name === 'enderman' && !has('ender_pearl'));
     if (target) return attack(target);
@@ -109,12 +132,12 @@ export function survivalDecision(bot, observation, recent, attempt) {
       if (heading) return choose('explore', undefined, { direction: Number(heading[1]) });
     }
   }
-  if (netherGoal && dimension === 'overworld' && pick) {
-    if (has('flint') && has('iron_ingot') && !has('flint_and_steel')) return craft('flint_and_steel');
-    if (has('flint_and_steel') && (items.obsidian ?? 0) >= 10 && itemCount(/^(dirt|cobblestone)$/) >= 3) {
+  if ((netherGoal || pendingGoals.includes('diamond')) && dimension === 'overworld' && pick) {
+    if (netherGoal && has('flint') && has('iron_ingot') && !has('flint_and_steel')) return craft('flint_and_steel');
+    if (netherGoal && has('flint_and_steel') && (items.obsidian ?? 0) >= 10 && itemCount(/^(dirt|cobblestone)$/) >= 3) {
       return chooseFresh('build_nether_portal', undefined);
     }
-    if (!has('flint') && !has('flint_and_steel') && visible('gravel')) return chooseFresh('mine', 'gravel');
+    if (netherGoal && !has('flint') && !has('flint_and_steel') && visible('gravel')) return chooseFresh('mine', 'gravel');
     if (pick === 'wooden_pickaxe' && (items.cobblestone ?? 0) < 3 && visible('stone')) return chooseFresh('mine', 'stone');
     if (pick === 'wooden_pickaxe' && (items.cobblestone ?? 0) >= 3 && (items.stick ?? 0) >= 2 && visible('crafting_table')) return craft('stone_pickaxe');
     const ironOre = observation.blocks.find(block => /^(?:deepslate_)?iron_ore$/.test(block.name));
@@ -127,7 +150,8 @@ export function survivalDecision(bot, observation, recent, attempt) {
     }
     if ((items.iron_ingot ?? 0) >= 3 && (items.stick ?? 0) >= 2 && visible('crafting_table') && !has('iron_pickaxe')) return craft('iron_pickaxe');
     const diamondOre = observation.blocks.find(block => /^(?:deepslate_)?diamond_ore$/.test(block.name));
-    if (has('iron_pickaxe') && !has('diamond_pickaxe') && diamondOre) return chooseFresh('mine', diamondOre.name);
+    if ((has('iron_pickaxe') || has('diamond_pickaxe') || has('netherite_pickaxe')) &&
+      (pendingGoals.includes('diamond') || !has('diamond_pickaxe')) && diamondOre) return chooseFresh('mine', diamondOre.name);
     if ((items.diamond ?? 0) >= 3 && (items.stick ?? 0) >= 2 && visible('crafting_table')) return craft('diamond_pickaxe');
     if (has('diamond_pickaxe') && (items.obsidian ?? 0) < 10 && visible('obsidian')) return chooseFresh('mine', 'obsidian');
   }

@@ -17,7 +17,7 @@ Open [the control room](http://127.0.0.1:8770/) in a browser with WebGL. The lau
 ## Set up and watch a run
 
 - Choose **Random** for a fresh seed or **Seeded** and enter a Java seed number or text. The Monitor shows the resolved numeric seed.
-- Select one or more goal flags. A team earns a flag when any member enters the Nether, enters the End, or holds a trident in their inventory, as applicable. Flags stay earned for that run. You can keep watching after all flags are complete.
+- Select one or more goal flags. A team earns a flag when any member enters the Nether or End, obtains a trident or diamond, eats bread, or kills a player from another team. Bread must be eaten in game. The enemy kill goal requires PvP and at least two teams, and can be earned after grace ends. Flags stay earned for that run. You can keep watching after all flags are complete.
 - Name the teams and agents. Each agent has its own optional instructions field. Leave it blank to let the agent decide how to pursue its goals. Your browser saves the setup for the next run.
 - **Allow team chat** and **Allow all chat** are independent. Team chat reaches only teammates and all chat reaches all agents, including rivals. The Monitor shows separate **Team chat** and **All chat** feeds, with a team selector in the private feed. Model agents can coordinate privately and may bluff in all chat. Agent chat stays in the simulation, separate from ordinary chat in a spectator's Minecraft client.
 - **Allow PvP** is off by default. When enabled, a grace period of zero enables PvP as the run starts. A positive grace period blocks direct PvP damage between agents until the active-run countdown reaches zero. Minecraft still applies environmental damage.
