@@ -218,13 +218,28 @@ body { margin: 0; background: #161917; }
   @media (min-width: 1760px) {
     #minecraft-sim .sim-monitor-details:has(.sim-camera-panel:not([hidden])) {
       --sim-monitor-width: min(1960px, calc(100vw - 64px));
+      --sim-chat-inset: 12px;
       width: var(--sim-monitor-width);
+      min-height: 100dvh;
       margin-inline: calc((100% - var(--sim-monitor-width)) / 2);
       grid-template-columns: minmax(0, 1fr) minmax(0, 1220px) minmax(0, 1fr);
       grid-template-areas: "team cameras all";
     }
     #minecraft-sim .sim-camera-panel:not([hidden]) { grid-area: cameras; }
-    #minecraft-sim .sim-camera-panel:not([hidden]) ~ :is(.sim-team-chat, .sim-all-chat) { position: sticky; top: 12px; }
+    #minecraft-sim .sim-camera-panel:not([hidden]) ~ :is(.sim-team-chat, .sim-all-chat) {
+      position: sticky;
+      top: var(--sim-chat-inset);
+      height: calc(100dvh - 2 * var(--sim-chat-inset));
+      display: flex;
+      flex-direction: column;
+    }
+    #minecraft-sim .sim-camera-panel:not([hidden]) ~ :is(.sim-team-chat, .sim-all-chat) .sim-chat-head { flex-shrink: 0; }
+    #minecraft-sim .sim-camera-panel:not([hidden]) ~ :is(.sim-team-chat, .sim-all-chat) .sim-chat-messages {
+      flex: 1;
+      min-height: 0;
+      max-height: none;
+      overscroll-behavior-y: contain;
+    }
     #minecraft-sim .sim-camera-panel:not([hidden]) ~ .sim-team-chat { grid-area: team; }
     #minecraft-sim .sim-camera-panel:not([hidden]) ~ .sim-all-chat { grid-area: all; }
   }
