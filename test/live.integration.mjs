@@ -23,6 +23,7 @@ test('vanilla server enforces grace and reports actual chat, plans, health and g
   await checkSetup();
   const observed = new Map();
   const initialPvP = new Map();
+  const firstPlanResults = new Map();
   const strategies = { Cedar: 'Search the riverbanks for supplies.', Brook: 'Collect wood for shelter.' };
   const revisedStrategy = 'Work toward the portal after grace.';
   const publicBluff = 'We are heading west.';
@@ -32,14 +33,25 @@ test('vanilla server enforces grace and reports actual chat, plans, health and g
     const { messages } = JSON.parse(Buffer.concat(chunks));
     const state = JSON.parse(messages.at(-1).content);
     if (!initialPvP.has(state.name)) initialPvP.set(state.name, state.pvp);
+    if (state.previous.length && !firstPlanResults.has(state.name)) firstPlanResults.set(state.name, state.previous);
     observed.set(state.name, { state, messages });
-    const action = state.previous.length || !state.chatChannels.includes('team')
+    let action = state.previous.length || !state.chatChannels.includes('team')
       ? { action: 'wait' }
-      : { action: 'chat', channel: 'team', text: 'Fixture message from ' + state.name, strategy: strategies[state.name] };
+      : {
+        steps: [
+          { action: 'chat', channel: 'team', text: 'Fixture message from ' + state.name },
+          { action: 'chat', channel: 'team', text: 'Second step from ' + state.name },
+        ],
+        strategy: strategies[state.name],
+      };
     if (state.name === 'Cedar' && state.pvp.status === 'active') {
       action.strategy = revisedStrategy;
       if (!state.messages.all.some(message => message.sender === 'Cedar')) {
-        Object.assign(action, { action: 'chat', channel: 'all', text: publicBluff });
+        action = { strategy: revisedStrategy, steps: [
+          { action: 'chat', channel: 'all', text: publicBluff },
+          { action: 'find', item: 'fixture-unknown-block' },
+          { action: 'chat', channel: 'all', text: 'Skipped after the failed step.' },
+        ] };
       }
     }
     response.setHeader('content-type', 'application/json');
@@ -105,12 +117,14 @@ test('vanilla server enforces grace and reports actual chat, plans, health and g
   await until(() => brook.health < before, 'PvP damage after grace');
   await until(() => ['Cedar', 'Brook'].every(name => observed.get(name)?.state.messages.all.length), 'models receive public chat');
   for (const name of ['Cedar', 'Brook']) {
+    assert.deepEqual(firstPlanResults.get(name).map(step => [step.action, step.success]), [['chat', true], ['chat', true]]);
     assert.deepEqual(observed.get(name).state.messages, {
-      team: [{ sender: name, text: 'Fixture message from ' + name }],
+      team: [{ sender: name, text: 'Fixture message from ' + name }, { sender: name, text: 'Second step from ' + name }],
       all: [{ sender: 'Cedar', text: publicBluff }],
     });
   }
-  assert.deepEqual(run.snapshot().chat.map(message => message.channel), ['team', 'team', 'all']);
+  await until(() => observed.get('Cedar')?.state.previous.some(step => step.action === 'find' && !step.success), 'Cedar sees a failed step');
+  assert.deepEqual(run.snapshot().chat.map(message => message.channel), ['team', 'team', 'team', 'team', 'all']);
   assert.match(observed.get('Cedar').messages[1].content, /Wait near spawn/);
   assert.equal(observed.get('Brook').messages.length, 2);
 

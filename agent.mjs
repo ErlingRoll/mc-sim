@@ -129,15 +129,23 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
       await delay(200, undefined, { signal: stopSignal }).catch(() => {});
       continue;
     }
-    const state = observation(bot, agent, context, recent);
-    if (modelStrategy) state.strategy = modelStrategy;
+    let state;
+    let view;
+    const snapshot = () => {
+      if (!agent.connected || !bot.isAlive || !bot.entity) throw new Error('Agent is respawning.');
+      view = bot.cameraView;
+      state = observation(bot, agent, context, recent);
+      if (modelStrategy) state.strategy = modelStrategy;
+      return state;
+    };
     attempt++;
-    let action;
+    let decision;
     if (model) {
+      agent.action = 'Planning';
       try {
-        action = await modelDecision(model, agent.instructions, state, phaseSignal);
+        decision = await modelDecision(model, agent.instructions, snapshot, phaseSignal);
       } catch (error) {
-        if (!phaseSignal.aborted) {
+        if (!phaseSignal.aborted && agent.connected && bot.isAlive && bot.entity) {
           agent.detail = 'Model unavailable: ' + error.message.slice(0, 160);
           if (agent.instructions || model.api === 'responses') {
             await delay(3500, undefined, { signal: phaseSignal }).catch(() => {});
@@ -146,28 +154,36 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
         }
       }
     }
-    if (phaseSignal.aborted || state.pvp.status !== context.pvp().status) continue;
-    if (action) {
-      modelStrategy = action.strategy ?? modelStrategy;
+    if (phaseSignal.aborted || !agent.connected || !bot.isAlive || !bot.entity) continue;
+    if (!decision) snapshot();
+    const planIsCurrent = () => !phaseSignal.aborted && agent.connected && bot.isAlive &&
+      bot.cameraView === view && bot.game.dimension === state.dimension && state.pvp.status === context.pvp().status;
+    if (!planIsCurrent()) continue;
+    if (decision) {
+      modelStrategy = decision.strategy ?? modelStrategy;
       agent.strategy = modelStrategy ?? null;
     } else {
-      action = survivalDecision(bot, state, recent, attempt);
+      decision = survivalDecision(bot, state, recent, attempt);
       agent.strategy = model ? 'Built-in survival policy while the model is unavailable.' : 'Built-in survival policy.';
     }
-    agent.action = [action.action.replaceAll('_', ' '), action.item].filter(value => typeof value === 'string').join(' ').slice(0, 100);
-    if (!agent.detail.startsWith('Model unavailable:') || agent.instructions || !model) agent.detail = '';
-    let result;
-    let success = false;
-    try {
-      result = await act(bot, action, actionContext, phaseSignal);
-      success = true;
-    } catch (error) {
-      result = error.message || 'Action interrupted.';
+    for (const action of decision.steps ?? [decision]) {
+      if (!planIsCurrent()) break;
+      agent.action = [action.action.replaceAll('_', ' '), action.item].filter(value => typeof value === 'string').join(' ').slice(0, 100);
+      if (!agent.detail.startsWith('Model unavailable:') || agent.instructions || !model) agent.detail = '';
+      let result;
+      let success = false;
+      try {
+        result = await act(bot, action, actionContext, phaseSignal);
+        success = true;
+      } catch (error) {
+        result = error.message || 'Action interrupted.';
+      }
+      if (phaseSignal.aborted) break;
+      agent.detail = result.slice(0, 200);
+      recent.push({ action: action.action, item: action.item, result: agent.detail, success });
+      if (recent.length > 10) recent.shift();
+      if (!success) break;
     }
-    if (phaseSignal.aborted) continue;
-    agent.detail = result.slice(0, 200);
-    recent.push({ action: action.action, item: action.item, result: agent.detail, success });
-    if (recent.length > 10) recent.shift();
     await delay(300, undefined, { signal: phaseSignal }).catch(() => {});
   }
 }

@@ -173,6 +173,29 @@ test('built-in and configured controllers preserve the previous defaults', async
   await assert.rejects(selectController({ provider: 'openai', model: 'gpt-6-luna' }, configured, null), /MC_SIM_OPENAI_API_KEY/);
 });
 
+test('model decisions can contain ordered plans and observe after the rate wait', async t => {
+  let position = [0, 64, 0];
+  const steps = [{ action: 'mine', item: 'oak_log' }, { action: 'craft', item: 'oak_planks' }];
+  let result = { steps, strategy: 'Get wood for tools.' };
+  const model = {
+    api: 'responses', name: 'fixture', url: 'http://127.0.0.1/responses',
+    rate: {
+      async wait() { position = [4, 64, 0]; },
+      observe() {},
+      succeeded() {},
+    },
+  };
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const body = JSON.parse(options.body);
+    assert.deepEqual(JSON.parse(body.input.at(-1).content).position, [4, 64, 0]);
+    return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(result) }] }] });
+  });
+  const decide = () => modelDecision(model, '', () => ({ position }), new AbortController().signal);
+  assert.deepEqual(await decide(), result);
+  result = { steps: Array.from({ length: 5 }, () => ({ action: 'wait' })) };
+  await assert.rejects(decide(), /invalid plan/);
+});
+
 test('OpenAI agents share the server retry delay and resume one request at a time', async t => {
   let now = 1_000;
   let calls = 0;

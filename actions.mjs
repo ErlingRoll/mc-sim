@@ -11,7 +11,7 @@ const faces = {
 };
 
 export const actionGuide = [
-  'Return one JSON object with an action and the fields shown below. Use exact Minecraft item/block names without the namespace.',
+  'Each step is a JSON object with an action and the applicable fields below. Use exact Minecraft item/block names without the namespace.',
   'explore — optional direction in degrees, 0 east and 90 south, or leave blank for a new direction',
   'move — x, z, and optionally y (aim near a location, within 64 blocks per action)',
   'find — item (block name), reports nearby locations',
