@@ -181,7 +181,6 @@ test('model decisions can contain ordered plans and observe after the rate wait'
     api: 'responses', name: 'fixture', url: 'http://127.0.0.1/responses',
     rate: {
       async wait() { position = [4, 64, 0]; },
-      observe() {},
       succeeded() {},
     },
   };
@@ -196,7 +195,7 @@ test('model decisions can contain ordered plans and observe after the rate wait'
   await assert.rejects(decide(), /invalid plan/);
 });
 
-test('OpenAI agents share the server retry delay and resume one request at a time', async t => {
+test('OpenAI agents share the server retry delay and resume without pacing', async t => {
   let now = 1_000;
   let calls = 0;
   const rate = new OpenAIRate(() => now);
@@ -204,23 +203,25 @@ test('OpenAI agents share the server retry delay and resume one request at a tim
   const active = new AbortController();
   t.mock.method(globalThis, 'fetch', async () => {
     calls++;
+    const headers = { 'x-ratelimit-limit-requests': '10' };
     if (calls === 1) return Response.json({ error: { code: 'rate_limit_exceeded', type: 'requests' } }, {
-      status: 429, headers: { 'retry-after': '6', 'x-ratelimit-limit-requests': '10' },
+      status: 429, headers: { ...headers, 'retry-after': '6' },
     });
-    return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: '{"action":"wait"}' }] }] });
+    return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: '{"action":"wait"}' }] }] }, { headers });
   });
 
   await assert.rejects(modelDecision(model, '', {}, active.signal), /request rate limit reached/);
-  assert.equal(rate.nextStart, now + 6_000);
   const otherAgent = new AbortController();
   const waiting = modelDecision(model, '', {}, otherAgent.signal);
   otherAgent.abort();
   await assert.rejects(waiting, { name: 'AbortError' });
   assert.equal(calls, 1);
-  now += 6_000;
-  assert.deepEqual(await modelDecision(model, '', {}, active.signal), { action: 'wait' });
-  assert.equal(calls, 2);
-  assert.equal(rate.nextStart, now + 6_000);
+  assert.equal(rate.retryAt, now + 6_000);
+  now = rate.retryAt;
+  const decide = () => modelDecision(model, '', {}, AbortSignal.timeout(500));
+  assert.deepEqual(await Promise.all([decide(), decide()]), [{ action: 'wait' }, { action: 'wait' }]);
+  assert.deepEqual(await decide(), { action: 'wait' });
+  assert.equal(calls, 4);
 });
 
 test('OpenAI quota errors block further requests for the run', async t => {

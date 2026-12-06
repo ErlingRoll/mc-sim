@@ -18,9 +18,7 @@ function retryDelay(header, now) {
 export class OpenAIRate {
   constructor(now = Date.now) {
     this.now = now;
-    this.interval = 0;
-    this.lastStart = 0;
-    this.nextStart = 0;
+    this.retryAt = 0;
     this.failures = 0;
     this.blocked = null;
   }
@@ -29,22 +27,10 @@ export class OpenAIRate {
     while (true) {
       signal.throwIfAborted();
       if (this.blocked) throw this.blocked;
-      const now = this.now();
-      const pending = this.nextStart - now;
-      if (pending <= 0) {
-        this.lastStart = now;
-        this.nextStart = now + this.interval;
-        return;
-      }
+      const pending = this.retryAt - this.now();
+      if (pending <= 0) return;
       await delay(Math.min(pending, 2 ** 31 - 1), undefined, { signal });
     }
-  }
-
-  observe(headers) {
-    const limit = Number(headers.get('x-ratelimit-limit-requests'));
-    if (!Number.isSafeInteger(limit) || limit < 1) return;
-    this.interval = Math.ceil(60_000 / limit);
-    this.nextStart = Math.max(this.nextStart, this.lastStart + this.interval);
   }
 
   async onLimit(response) {
@@ -60,10 +46,7 @@ export class OpenAIRate {
     const retryAfter = retryDelay(response.headers.get('retry-after'), now);
     const backoff = Math.min(60_000, 1_000 * 2 ** this.failures + Math.floor(Math.random() * 250));
     this.failures++;
-    const wait = Math.max(retryAfter, backoff);
-    // With no request-limit header, space queued calls apart after the cooldown.
-    if (!this.interval) this.interval = Math.min(60_000, wait);
-    this.nextStart = Math.max(this.nextStart, now + wait);
+    this.retryAt = Math.max(this.retryAt, now + Math.max(retryAfter, backoff));
     const resource = type === 'requests' ? ' request' : type === 'tokens' ? ' token' : '';
     return new Error('OpenAI' + resource + ' rate limit reached. Retrying after a shared cooldown.');
   }

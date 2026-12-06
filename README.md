@@ -32,7 +32,7 @@ With a blank instructions field and no model selected, agents use a built-in sur
 
 At each decision, agents see whether PvP is off for the run, active, or still in grace, with seconds remaining. Model-driven agents can plan around that countdown. The built-in policy can prepare a weapon when a rival is nearby and grace is about to end.
 
-Model-driven agents can execute up to four ordered steps from one request. The simulator takes a fresh observation when the request can be sent and runs the returned steps in Minecraft. A failed step, respawn, dimension change, or change in PvP status ends the plan early so the agent can reassess.
+Model-driven agents can execute up to four ordered steps from one request. The simulator takes a fresh observation when the request can be sent and runs the returned steps in Minecraft. A failed step, respawn, dimension change, or change in PvP status ends the plan early so the agent can reassess. Agents request a new plan as soon as they finish or abandon the current one. The simulator applies no request count or timer between successful calls.
 
 ### Select an OpenAI model
 

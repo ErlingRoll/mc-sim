@@ -159,7 +159,8 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
     const planIsCurrent = () => !phaseSignal.aborted && agent.connected && bot.isAlive &&
       bot.cameraView === view && bot.game.dimension === state.dimension && state.pvp.status === context.pvp().status;
     if (!planIsCurrent()) continue;
-    if (decision) {
+    const usedModel = Boolean(decision);
+    if (usedModel) {
       modelStrategy = decision.strategy ?? modelStrategy;
       agent.strategy = modelStrategy ?? null;
     } else {
@@ -184,6 +185,6 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
       if (recent.length > 10) recent.shift();
       if (!success) break;
     }
-    await delay(300, undefined, { signal: phaseSignal }).catch(() => {});
+    if (!usedModel) await delay(300, undefined, { signal: phaseSignal }).catch(() => {});
   }
 }
