@@ -163,15 +163,20 @@ export class Minecraft extends EventEmitter {
     if (!child) return;
     if (!this.shutdown) {
       this.shutdown = (async () => {
-        const closed = once(child, 'close').catch(() => {});
+        const closed = once(child, 'close');
         if (child.stdin.writable) child.stdin.write('stop\n');
         const timeout = new AbortController();
-        await Promise.race([closed, delay(45_000, null, { signal: timeout.signal })]);
-        timeout.abort();
-        if (this.child === child) {
-          child.kill();
-          await closed;
-          throw new Error('Minecraft did not stop within 45 seconds.');
+        try {
+          const result = await Promise.race([closed, delay(45_000, null, { signal: timeout.signal })]);
+          if (!result) {
+            child.kill();
+            await closed;
+            throw new Error('Minecraft did not stop within 45 seconds.');
+          }
+          const [code, signal] = result;
+          if (code !== 0 || signal) throw new Error(`Minecraft did not stop cleanly (${signal ?? code}).`);
+        } finally {
+          timeout.abort();
         }
       })();
     }

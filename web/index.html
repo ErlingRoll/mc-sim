@@ -122,7 +122,7 @@
     </section>
 
     <section id="sim-monitor" aria-label="Monitor" hidden>
-      <section class="sim-panel sim-run" aria-labelledby="sim-run-title">
+      <section class="sim-panel sim-run" id="sim-run-panel" aria-labelledby="sim-run-title">
         <header class="sim-section-head">
           <h2 id="sim-run-title">Run controls</h2>
           <output id="sim-run-state" class="sim-run-state" aria-live="polite">Ready</output>
@@ -139,6 +139,7 @@
             <div class="sim-run-buttons" aria-label="Run actions">
               <button type="button" id="sim-pause" disabled>Pause</button>
               <button type="button" id="sim-stop" disabled>Stop</button>
+              <button type="button" id="sim-save-exit" disabled>Save &amp; exit</button>
               <button type="button" id="sim-restart" disabled title="Start a new world with the same seed and settings">Restart</button>
               <a href="/api/events" class="sim-link" id="sim-events" hidden>Download log</a>
             </div>
@@ -150,6 +151,14 @@
 
           </div>
         </div>
+      </section>
+      <section class="sim-panel sim-saved-panel" id="sim-saved-panel" aria-labelledby="sim-saved-title" hidden>
+        <header class="sim-section-head"><h2 id="sim-saved-title">Saved simulations</h2></header>
+        <div class="sim-saved-controls">
+          <label class="sim-field">Saved run <select id="sim-saved-run"></select></label>
+          <button type="button" id="sim-restore" class="sim-primary" disabled>Resume saved run</button>
+        </div>
+        <p class="sim-muted sim-saved-note" id="sim-saved-note">The world reopens paused.</p>
       </section>
       <div class="sim-monitor-details">
         <section class="sim-panel sim-camera-panel" id="sim-camera-panel" aria-labelledby="sim-camera-title" hidden>

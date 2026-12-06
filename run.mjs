@@ -7,6 +7,7 @@ import { stopControls } from './actions.mjs';
 import { Minecraft } from './minecraft.mjs';
 import { goalMessage, goalTeamCommands, installGoalPack } from './goal-pack.mjs';
 import { OpenAIRate } from './openai-rate.mjs';
+import { saveCheckpoint, savedController } from './checkpoints.mjs';
 
 const shield = 'sim_grace';
 
@@ -37,10 +38,12 @@ export function observedGoals(bot) {
 }
 
 export class Run {
-  constructor(config, { port, stateDir, model, bots = true }) {
-    this.id = randomUUID();
+  constructor(config, { port, stateDir, model, bots = true, checkpoint }) {
+    this.id = checkpoint?.id ?? randomUUID();
     this.config = config;
     this.port = port;
+    this.stateDir = stateDir;
+    this.restoring = Boolean(checkpoint);
     this.model = model;
     this.agentModel = model?.api === 'responses' ? { ...model, rate: new OpenAIRate() } : model;
     this.localBots = bots;
@@ -49,23 +52,33 @@ export class Run {
       seed: config.world.resolvedSeed, pvp: config.pvp.enabled,
       maxPlayers: config.teams.flatMap(team => team.agents).length + 4,
     });
-    this.teams = config.teams.map(team => ({ ...team, progress: {} }));
-    this.agents = this.teams.flatMap(team => team.agents.map(agent => ({
-      ...agent, team: team.id, teamName: team.name, connected: false, action: 'Connecting', detail: '', strategy: null,
-      objective: null, replanReason: null, achievedGoals: new Set(),
-    })));
+    this.teams = config.teams.map(team => ({ ...team, progress: checkpoint?.progress?.[team.id] ?? {} }));
+    this.agents = this.teams.flatMap(team => team.agents.map(agent => {
+      const saved = checkpoint?.agents[agent.id];
+      return {
+        ...agent, team: team.id, teamName: team.name, connected: false, action: 'Connecting', detail: '',
+        strategy: saved?.strategy ?? null, objective: saved?.objective ?? null, replanReason: saved?.replanReason ?? null,
+        achievedGoals: new Set(saved?.achievedGoals), savedPlanner: saved?.planner,
+      };
+    }));
     this.byUsername = new Map(this.agents.map(agent => [agent.username, agent]));
     this.bots = new Map();
     this.controllers = [];
     this.phase = 'starting';
     this.clock = new ActiveClock();
+    this.clock.past = checkpoint?.elapsedMs ?? 0;
     this.lifetime = new AbortController();
     this.activity = null;
     this.teamChat = new Map(this.teams.map(team => [team.id, []]));
     this.allChat = [];
-    this.nextMessage = 1;
-    this.tickRate = config.tickRate;
-    this.pvpActive = false;
+    for (const message of checkpoint?.chat ?? []) {
+      if (message.channel === 'all') this.allChat.push(message);
+      else if (message.channel === 'team') this.teamChat.get(message.team)?.push(message);
+    }
+    this.nextMessage = 1 + Math.max(0, ...this.allChat.map(message => message.id),
+      ...[...this.teamChat.values()].flat().map(message => message.id));
+    this.tickRate = checkpoint?.tickRate ?? config.tickRate;
+    this.pvpActive = checkpoint?.pvpActive ?? (config.pvp.enabled && config.pvp.graceSeconds === 0);
     this.error = null;
     this.timer = null;
     this.log = null;
@@ -95,15 +108,19 @@ export class Run {
       signal.throwIfAborted();
       this.log = createWriteStream(join(this.dir, 'events.ndjson'), { flags: 'a' });
       this.log.on('error', error => { this.logError = error.message; });
-      this.record('world', { seed: this.config.world.resolvedSeed, goals: this.config.goals, pvp: this.config.pvp,
-        chat: this.config.chat, model: this.model?.name ?? null });
-      await installGoalPack(this.dir, this.id, this.config);
+      if (!this.restoring) {
+        this.record('world', { seed: this.config.world.resolvedSeed, goals: this.config.goals, pvp: this.config.pvp,
+          chat: this.config.chat, model: this.model?.name ?? null });
+        await installGoalPack(this.dir, this.id, this.config);
+      }
       signal.throwIfAborted();
       await this.minecraft.start(signal);
+      if (this.restoring) await this.minecraft.batch(['tick freeze']);
       signal.throwIfAborted();
       if (this.localBots) {
         const connections = this.agents.map(async agent => {
           const bot = openBot(agent, this.port);
+          if (this.restoring) bot.physicsEnabled = false;
           this.bots.set(agent.id, bot);
           bot.on('game', () => this.observe(agent, bot));
           bot.on('health', () => this.observe(agent, bot));
@@ -114,12 +131,12 @@ export class Run {
           });
           await waitForBot(bot, signal);
           bot.inventory.on('updateSlot', () => this.observe(agent, bot));
-          agent.action = 'Ready';
+          agent.action = this.restoring ? 'Paused' : 'Ready';
         });
         await Promise.all(connections);
       }
       signal.throwIfAborted();
-      if (this.config.pvp.enabled && this.config.pvp.graceSeconds > 0) {
+      if (!this.restoring && this.config.pvp.enabled && this.config.pvp.graceSeconds > 0) {
         await this.minecraft.batch([
           'team add ' + shield,
           'team modify ' + shield + ' friendlyFire false',
@@ -128,16 +145,20 @@ export class Run {
       }
       signal.throwIfAborted();
       await this.minecraft.batch([
-        ...(this.config.goals.includes('enemy_kill') ? goalTeamCommands(this.teams) : []),
+        ...(!this.restoring && this.config.goals.includes('enemy_kill') ? goalTeamCommands(this.teams) : []),
         ...this.agents.map(agent => 'gamemode survival ' + agent.username),
         'tick rate ' + this.tickRate,
       ]);
       signal.throwIfAborted();
-      this.pvpActive = this.config.pvp.enabled && this.config.pvp.graceSeconds === 0;
-      this.activity = new AbortController();
-      this.phase = 'running';
-      this.clock.resume();
-      this.record('running');
+      if (this.restoring) {
+        this.phase = 'paused';
+        this.record('restored');
+      } else {
+        this.activity = new AbortController();
+        this.phase = 'running';
+        this.clock.resume();
+        this.record('running');
+      }
       this.timer = setInterval(() => this.advance(), 200);
       if (this.localBots) for (const agent of this.agents) {
         const bot = this.bots.get(agent.id);
@@ -196,6 +217,27 @@ export class Run {
     this.record('tick-rate', { rate });
   }
 
+  async save() {
+    if (!['running', 'paused'].includes(this.phase)) throw new Error('Start or restore a run before saving it.');
+    if (this.phase === 'running') await this.pause();
+    await this.minecraft.batch(['save-all flush']);
+    await this.finish('saved');
+    if (this.phase !== 'saved') throw new Error(this.error || 'The simulation could not be saved.');
+  }
+
+  checkpoint() {
+    return {
+      id: this.id, config: this.config, controller: savedController(this.model),
+      elapsedMs: this.clock.elapsed(), tickRate: this.tickRate, pvpActive: this.pvpActive,
+      progress: Object.fromEntries(this.teams.map(team => [team.id, team.progress])),
+      chat: [this.allChat, ...this.teamChat.values()].flat().sort((a, b) => a.id - b.id),
+      agents: Object.fromEntries(this.agents.map(agent => [agent.id, {
+        strategy: agent.strategy, objective: agent.objective, replanReason: agent.replanReason,
+        achievedGoals: [...agent.achievedGoals], planner: agent.checkpointPlanner?.() ?? agent.savedPlanner,
+      }])),
+    };
+  }
+
   async finish(phase, error) {
     if (this.lifetime.signal.aborted) return;
     this.phase = 'stopping';
@@ -211,6 +253,7 @@ export class Run {
     await Promise.allSettled(this.controllers);
     try {
       await this.minecraft.stop();
+      if (phase === 'saved') await saveCheckpoint(this.stateDir, this.checkpoint());
     } catch (stopError) {
       this.error ??= stopError.message;
     }

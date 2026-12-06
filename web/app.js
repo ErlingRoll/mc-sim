@@ -5,7 +5,11 @@ const [setupTab, monitorTab] = document.querySelectorAll('.sim-nav button');
 const start = find('start');
 const pause = find('pause');
 const stop = find('stop');
+const saveExit = find('save-exit');
 const restart = find('restart');
+const savedRun = find('saved-run');
+const restore = find('restore');
+const savedDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const seed = find('seed');
 const grace = find('grace');
 const tick = find('tick');
@@ -32,6 +36,8 @@ let savedSeedMode;
 let openAIModels;
 let loadingModels = false;
 let modelsError;
+let awaitingLauncher = false;
+let savedOptions;
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -88,7 +94,7 @@ function active(run) {
 }
 
 function inProgress(run) {
-  return run && !['stopped', 'failed'].includes(run.phase);
+  return run && !['stopped', 'failed', 'saved'].includes(run.phase);
 }
 
 function syncSetup() {
@@ -123,7 +129,7 @@ function syncSetup() {
   setText(find('controller-note'), modelNote);
   find('controller-note').hidden = !modelNote;
   find('retry-models').hidden = !openAISelected || !modelsError || loadingModels;
-  start.disabled = Boolean(busy || state.setupError || inProgress(state.run) || !settings.goals.length || enemyGoalUnavailable ||
+  start.disabled = Boolean(busy || awaitingLauncher || state.setupError || inProgress(state.run) || !settings.goals.length || enemyGoalUnavailable ||
     (openAISelected && !openAIValid) ||
     (seeded && !seed.value.trim()) || (settings.pvp.enabled && (!grace.validity.valid || grace.value === '')) ||
     !settings.teams.length || settings.teams.some(team => !team.name.trim() || !team.agents.length) ||
@@ -265,7 +271,7 @@ function initialize() {
   tick.min = state.limits.minTickRate;
   tick.max = state.limits.maxTickRate;
   renderTeams();
-  if (state.run) tabs(true);
+  if (state.run || state.savedRuns?.length) tabs(true);
   void loadOpenAIModels();
 }
 
@@ -389,7 +395,7 @@ function focusCamera(id) {
 }
 
 function renderCameras(run) {
-  if (!monitorOpen || !run || ['stopped', 'failed'].includes(run.phase)) {
+  if (!monitorOpen || !inProgress(run)) {
     grid.replaceChildren();
     tiles.clear();
     cameraPanel.hidden = true;
@@ -545,6 +551,24 @@ function renderChatFeed(channel, run, teams, team = '') {
   list.scrollTop = showLatest ? list.scrollHeight : scrollTop;
 }
 
+function renderSavedRuns() {
+  const runs = state.savedRuns ?? [];
+  const showingSaves = Boolean(runs.length && !inProgress(state.run) && !awaitingLauncher);
+  find('saved-panel').hidden = !showingSaves;
+  find('run-panel').hidden = showingSaves && !state.run;
+  const key = JSON.stringify(runs);
+  if (key !== savedOptions) {
+    savedOptions = key;
+    const previous = savedRun.value;
+    savedRun.replaceChildren(...runs.map(run => new Option(run.error ? 'Unreadable save · ' + run.id.slice(0, 8) :
+      savedDate.format(new Date(run.savedAt)) + ' · ' + duration(run.elapsedMs) + ' played', run.id)));
+    if (runs.some(run => run.id === previous)) savedRun.value = previous;
+  }
+  const selected = runs.find(run => run.id === savedRun.value);
+  restore.disabled = Boolean(busy || awaitingLauncher || state.setupError || !selected || selected.error);
+  setText(find('saved-note'), selected?.error || (selected ? 'Reopens paused · Seed ' + selected.seed : 'The world reopens paused.'));
+}
+
 function render() {
   const run = state.run;
   if ((run?.id ?? null) !== lastRunId) {
@@ -559,7 +583,7 @@ function render() {
   setText(find('connection'), state.setupError ? 'Setup required' : 'Java ' + state.version + ' · local');
   if (state.setupError) alert(state.setupError);
   else if (run?.error) alert(run.error);
-  const pendingPhase = { start: 'Starting', stop: 'Stopping', restart: 'Restarting' }[busy];
+  const pendingPhase = { start: 'Starting', stop: 'Stopping', restart: 'Restarting', 'save-exit': 'Saving', restore: 'Restoring' }[busy];
   setText(find('run-state'), pendingPhase ?? (run ? run.phase[0].toUpperCase() + run.phase.slice(1) : 'Ready'));
   find('run-state').dataset.state = find('run-state').textContent;
   setText(find('run-seed'), run?.seed ?? '—');
@@ -570,14 +594,16 @@ function render() {
   pause.disabled = busy || !active(run);
   setText(pause, run?.phase === 'paused' ? 'Resume' : 'Pause');
   stop.disabled = busy || !inProgress(run) || run.phase === 'stopping';
-  restart.disabled = busy || !run || ['starting', 'stopping'].includes(run.phase);
-  find('events').hidden = !run || run.phase === 'starting' || Boolean(run.logError);
+  saveExit.disabled = busy || !active(run);
+  restart.disabled = busy || awaitingLauncher || !run || ['starting', 'stopping', 'saved'].includes(run.phase);
+  find('events').hidden = awaitingLauncher || !run || run.phase === 'starting' || Boolean(run.logError);
   tick.disabled = busy || !active(run);
   tickButton.disabled = tick.disabled;
   if (!tickEdited && document.activeElement !== tick) tick.value = run?.tickRate ?? state.defaults.tickRate;
   renderCameras(run);
   renderProgress(run);
   renderChat(run);
+  renderSavedRuns();
   syncSetup();
 }
 
@@ -590,7 +616,13 @@ async function refresh() {
   }
   const response = await fetch(search.size ? '/api/state?' + search.toString() : '/api/state');
   if (!response.ok) throw new Error('The dashboard did not respond.');
-  state = await response.json();
+  const next = await response.json();
+  if (awaitingLauncher && next.closing) return;
+  if (awaitingLauncher) {
+    awaitingLauncher = false;
+    alert(null);
+  }
+  state = next;
   if (!settings) initialize();
   render();
 }
@@ -605,7 +637,13 @@ async function control(action, body = {}) {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
     });
     if (!response.ok) throw new Error((await response.json()).error);
-    if (action === 'start' || action === 'restart') tabs(true);
+    if (action === 'save-exit') {
+      awaitingLauncher = true;
+      state.run.phase = 'saved';
+      alert('Simulation saved. Start the launcher again to resume.');
+      return;
+    }
+    if (action === 'start' || action === 'restart' || action === 'restore') tabs(true);
     if (action === 'tick') tickEdited = false;
     await refresh();
   } catch (error) {
@@ -648,6 +686,9 @@ find('add-team').addEventListener('click', () => {
 start.addEventListener('click', () => control('start', settings));
 pause.addEventListener('click', () => control(state.run.phase === 'paused' ? 'resume' : 'pause'));
 stop.addEventListener('click', () => control('stop'));
+saveExit.addEventListener('click', () => control('save-exit'));
+savedRun.addEventListener('change', renderSavedRuns);
+restore.addEventListener('click', () => control('restore', { id: savedRun.value }));
 restart.addEventListener('click', () => control('restart'));
 tick.addEventListener('input', () => { tickEdited = true; });
 tick.addEventListener('keydown', event => { if (event.key === 'Enter') tickButton.click(); });
@@ -674,7 +715,7 @@ async function poll() {
   try {
     if (!busy) await refresh();
   } catch (error) {
-    alert(error.message);
+    if (!awaitingLauncher) alert(error.message);
   } finally {
     setTimeout(poll, 800);
   }

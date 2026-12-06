@@ -10,7 +10,7 @@
     "setup": "node minecraft.mjs --setup",
     "start": "node monitor.mjs",
     "test": "node --test test/simulator.test.mjs",
-    "test:e2e": "node --test test/live.integration.mjs"
+    "test:e2e": "node --test --test-concurrency=1 test/live.integration.mjs test/checkpoint.integration.mjs"
   },
   "dependencies": {
     "@tweenjs/tween.js": "23.1.3",

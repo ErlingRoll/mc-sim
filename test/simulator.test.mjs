@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EventEmitter } from 'node:events';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import vec3 from 'vec3';
 import { defaults, minecraftSeed, readConfig } from '../config.mjs';
 import { decisionMessages, modelDecision, modelFromEnvironment, openAIFromEnvironment, selectController } from '../model.mjs';
@@ -11,6 +15,7 @@ import { OpenAIRate } from '../openai-rate.mjs';
 import { AgentMemory } from '../agent-memory.mjs';
 import { executeAction } from '../actions.mjs';
 import { lowAir, watchAir } from '../swimming.mjs';
+import { claimCheckpoint, listCheckpoints, recoverCheckpoints, saveCheckpoint } from '../checkpoints.mjs';
 
 const config = () => structuredClone(defaults);
 const { Vec3 } = vec3;
@@ -73,6 +78,42 @@ test('exploration keeps moving forward and avoids recently attempted routes', ()
   const blocked = createExplorer(0);
   const targets = Array.from({ length: 5 }, () => blocked(origin, 'overworld'));
   assert.equal(new Set(targets.map(target => target.x + '/' + target.z)).size, targets.length);
+});
+
+test('checkpoint claims are exclusive, failed restores can retry, and saved runs contain no model credentials', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'mc-sim-save-unit-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const run = new Run(readConfig(config()), {
+    port: 25568, stateDir: dir, model: { name: 'fixture', key: 'fixture-secret', api: 'responses' },
+  });
+  const world = join(run.dir, 'world');
+  await mkdir(world, { recursive: true });
+  await writeFile(join(world, 'level.dat'), 'fixture');
+  const [agent] = run.agents;
+  const explore = createExplorer(0);
+  const memory = new AgentMemory();
+  memory.observe({ dimension: 'overworld', blocks: [{ name: 'chest', position: [5, 65, 2] }] });
+  const first = explore({ x: 0, z: 0 }, 'overworld');
+  agent.checkpointPlanner = () => ({ attempt: 11, recent: [], memory: memory.checkpoint(), exploration: explore.checkpoint() });
+  await saveCheckpoint(dir, run.checkpoint());
+  const saved = join(dir, '.saved', run.id + '.json');
+  assert.doesNotMatch(await readFile(saved, 'utf8'), /fixture-secret/);
+  const concurrent = await Promise.allSettled([claimCheckpoint(dir, run.id), claimCheckpoint(dir, run.id)]);
+  const [claim] = concurrent.filter(result => result.status === 'fulfilled').map(result => result.value);
+  assert.equal(concurrent.filter(result => result.status === 'rejected').length, 1);
+  assert.equal(claim.checkpoint.config.world.resolvedSeed, run.config.world.resolvedSeed);
+  assert.equal(claim.checkpoint.agents[agent.id].planner.attempt, 11);
+  assert.deepEqual(new AgentMemory(claim.checkpoint.agents[agent.id].planner.memory).snapshot('overworld').landmarks[0].position, [5, 65, 2]);
+  const restoredExplorer = createExplorer(undefined, claim.checkpoint.agents[agent.id].planner.exploration);
+  assert.deepEqual(restoredExplorer(first, 'overworld'), explore(first, 'overworld'));
+  await recoverCheckpoints(dir);
+  assert.deepEqual(await listCheckpoints(dir), []);
+  await claim.finish(false);
+  assert.equal((await listCheckpoints(dir))[0].id, run.id);
+  await rename(saved, saved + '.2147483647.' + randomUUID() + '.restoring');
+  await recoverCheckpoints(dir);
+  await (await claimCheckpoint(dir, run.id)).finish(true);
+  assert.deepEqual(await listCheckpoints(dir), []);
 });
 
 test('world seeds use the Java numeric and text forms', () => {

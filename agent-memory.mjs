@@ -21,10 +21,14 @@ function targetOf(action) {
 }
 
 export class AgentMemory {
-  constructor() {
-    this.landmarks = new Map();
-    this.setbacks = new Map();
-    this.route = [];
+  constructor(saved) {
+    this.landmarks = new Map(saved?.landmarks);
+    this.setbacks = new Map(saved?.setbacks);
+    this.route = saved?.route ?? [];
+  }
+
+  checkpoint() {
+    return { landmarks: [...this.landmarks], setbacks: [...this.setbacks], route: this.route };
   }
 
   observe({ dimension, blocks }) {

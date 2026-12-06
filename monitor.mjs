@@ -11,6 +11,7 @@ import { defaults, goalFlags, limits, readConfig, wholeNumber } from './config.m
 import { checkSetup, version, runtime } from './minecraft.mjs';
 import { modelFromEnvironment, openAIFromEnvironment, selectController } from './model.mjs';
 import { Run } from './run.mjs';
+import { claimCheckpoint, listCheckpoints, recoverCheckpoints } from './checkpoints.mjs';
 
 const host = '127.0.0.1';
 const staticFiles = new Map(await Promise.all([
@@ -55,9 +56,11 @@ export async function launchDashboard({
   let current = null;
   let operations = Promise.resolve();
   let closing = false;
+  let closeTask;
   let origin;
   let cameras;
   const setupError = await checkSetup().then(() => null, error => error.message);
+  await recoverCheckpoints(stateDir);
 
   function exclusive(task) {
     const pending = operations.then(task);
@@ -65,10 +68,34 @@ export async function launchDashboard({
     return pending;
   }
 
-  function start(config, selectedModel) {
-    current = new Run(config, { port: minecraftPort, stateDir, model: selectedModel });
-    void current.start().catch(console.error);
-    return { id: current.id };
+  function start(config, selectedModel, claim) {
+    const run = new Run(config, { port: minecraftPort, stateDir, model: selectedModel, checkpoint: claim?.checkpoint });
+    current = run;
+    run.ready = run.start().then(async () => {
+      await claim?.finish(run.phase === 'paused');
+    }).catch(async error => {
+      await run.exclusive(() => run.finish('failed', error));
+      console.error(error);
+    });
+    return { id: run.id };
+  }
+
+  async function restore(id) {
+    const claim = await claimCheckpoint(stateDir, id);
+    try {
+      const { controller, config } = claim.checkpoint;
+      let selectedModel = null;
+      if (controller.provider === 'openai') {
+        selectedModel = await selectController({ provider: 'openai', model: controller.name }, model, openAI);
+      } else if (controller.provider === 'configured') {
+        if (model?.name !== controller.name) throw new Error('Configure ' + controller.name + ' before restoring this run.');
+        selectedModel = model;
+      }
+      return start(config, selectedModel, claim);
+    } catch (error) {
+      await claim.finish(false);
+      throw error;
+    }
   }
 
   async function handle(request, response) {
@@ -85,6 +112,7 @@ export async function launchDashboard({
         version, minecraftPort, setupError, goalFlags, limits,
         defaults: { ...defaults, controller: { provider: model ? 'configured' : 'builtin' } },
         model: model?.name ?? null, openAIReady: Boolean(openAI), run: current?.snapshot(inventoryFor) ?? null,
+        savedRuns: await listCheckpoints(stateDir), closing,
       });
     }
     if (request.method === 'GET' && path === '/api/events' && current?.log && !current.logError) {
@@ -108,10 +136,12 @@ export async function launchDashboard({
         return json(response, 502, { error: error.message });
       }
     }
-    if (!['start', 'pause', 'resume', 'stop', 'restart', 'tick'].includes(action)) return json(response, 404, { error: 'Unknown control.' });
-    let config, rate, selectedModel;
+    if (!['start', 'pause', 'resume', 'stop', 'restart', 'tick', 'save-exit', 'restore'].includes(action)) {
+      return json(response, 404, { error: 'Unknown control.' });
+    }
+    let body, config, rate, selectedModel;
     try {
-      const body = await readJson(request);
+      body = await readJson(request);
       if (action === 'start') {
         selectedModel = await selectController(body?.controller, model, openAI);
         config = readConfig(body, { modelReady: Boolean(selectedModel) });
@@ -123,15 +153,21 @@ export async function launchDashboard({
     try {
       const result = await exclusive(async () => {
         if (closing) throw new Error('The launcher is closing.');
-        if (action === 'start') {
+        if (action === 'start' || action === 'restore') {
           if (setupError) throw new Error(setupError);
-          if (current && !['stopped', 'failed'].includes(current.phase)) throw new Error('Stop the current run before starting a new one.');
-          return start(config, selectedModel);
+          if (current && !['stopped', 'failed', 'saved'].includes(current.phase)) throw new Error('Stop the current run first.');
+          return action === 'restore' ? restore(body?.id) : start(config, selectedModel);
         }
         if (!current) throw new Error('Start a run first.');
+        if (current.phase !== 'starting') await current.ready;
         if (action === 'restart') {
           await current.exclusive(() => current.finish('stopped'));
           return start(current.config, current.model);
+        }
+        if (action === 'save-exit') {
+          await current.exclusive(() => current.save());
+          closing = true;
+          return { id: current.id };
         }
         await current.exclusive(() => {
           if (action === 'pause') return current.pause();
@@ -141,6 +177,11 @@ export async function launchDashboard({
         });
         return { ok: true };
       });
+      if (action === 'save-exit') {
+        const exit = () => close().catch(console.error);
+        if (response.destroyed) void exit();
+        else response.once('close', exit);
+      }
       return json(response, 200, result);
     } catch (error) {
       return json(response, 409, { error: error.message });
@@ -160,17 +201,27 @@ export async function launchDashboard({
   cameras = createCameras(origin, () => current);
   http.on('upgrade', (request, socket, head) => cameras.upgrade(request, socket, head));
 
-  return {
-    origin,
-    async close() {
-      if (closing) return;
-      closing = true;
-      cameras.close();
+  function close() {
+    if (closeTask) return closeTask;
+    closing = true;
+    closeTask = (async () => {
       await operations;
-      await current?.exclusive(() => current.finish('stopped'));
+      if (current) {
+        if (current.phase !== 'starting') await current.ready;
+        await current.exclusive(() => ['running', 'paused'].includes(current.phase) ? current.save() : current.finish('stopped'));
+        await current.ready;
+      }
+      cameras.close();
       await new Promise(resolve => http.close(resolve));
-    },
-  };
+    })().catch(error => {
+      closing = false;
+      closeTask = null;
+      throw error;
+    });
+    return closeTask;
+  }
+
+  return { origin, close };
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
@@ -196,8 +247,8 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     });
     console.log('Minecraft Control Room: ' + app.origin);
     const close = () => app.close().catch(error => { console.error(error); process.exitCode = 1; });
-    process.once('SIGINT', close);
-    process.once('SIGTERM', close);
+    process.on('SIGINT', close);
+    process.on('SIGTERM', close);
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

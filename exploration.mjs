@@ -2,10 +2,10 @@ const offsets = [0, 45, -45, 90, -90, 135, -135, 180];
 const cellSize = 8;
 const historyLimit = 80;
 
-export function createExplorer(initialHeading = Math.random() * 360) {
-  const recent = new Map();
-  let heading = initialHeading;
-  let step = 0;
+export function createExplorer(initialHeading = Math.random() * 360, saved) {
+  const recent = new Map(saved?.recent);
+  let heading = saved?.heading ?? initialHeading;
+  let step = saved?.step ?? 0;
   const key = (dimension, x, z) => dimension + '/' + Math.floor(x / cellSize) + '/' + Math.floor(z / cellSize);
   const remember = (id, strength) => {
     recent.delete(id);
@@ -13,7 +13,7 @@ export function createExplorer(initialHeading = Math.random() * 360) {
     if (recent.size > historyLimit) recent.delete(recent.keys().next().value);
   };
 
-  return ({ x, z }, dimension) => {
+  const explore = ({ x, z }, dimension) => {
     step++;
     const origin = key(dimension, x, z);
     remember(origin, 2);
@@ -37,4 +37,6 @@ export function createExplorer(initialHeading = Math.random() * 360) {
     heading = best.bearing;
     return { x: best.x, z: best.z };
   };
+  explore.checkpoint = () => ({ heading, step, recent: [...recent] });
+  return explore;
 }

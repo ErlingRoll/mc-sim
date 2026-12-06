@@ -208,13 +208,17 @@ async function runAction(bot, action, context, phaseSignal, attempt, step) {
 }
 
 export async function controlAgent(bot, agent, context, model, stopSignal) {
-  const recent = [];
-  const memory = new AgentMemory();
-  let modelStrategy;
-  let modelObjective;
-  let reason = 'Started the run.';
-  let attempt = 0;
-  const actionContext = { ...context, exploreTarget: createExplorer() };
+  const saved = agent.savedPlanner;
+  const recent = saved?.recent ?? [];
+  const memory = new AgentMemory(saved?.memory);
+  let modelStrategy = saved?.modelStrategy;
+  let modelObjective = saved?.modelObjective;
+  let reason = saved ? 'Resumed a saved run.' : 'Started the run.';
+  let attempt = saved?.attempt ?? 0;
+  const exploreTarget = createExplorer(undefined, saved?.exploration);
+  const actionContext = { ...context, exploreTarget };
+  agent.checkpointPlanner = () => ({ recent, memory: memory.checkpoint(), modelStrategy, modelObjective, attempt,
+    exploration: exploreTarget.checkpoint() });
   const rememberAction = (action, result, success) => {
     agent.detail = result;
     recent.push({ action: action.action, item: action.item, result, success });

@@ -114,6 +114,10 @@ body { margin: 0; background: #161917; }
   #minecraft-sim #sim-run-seed { overflow-wrap: anywhere; }
   #minecraft-sim .sim-run-interactions, #minecraft-sim .sim-run-buttons { display: flex; align-items: end; gap: 7px; flex-wrap: wrap; }
   #minecraft-sim .sim-run-interactions { column-gap: 20px; }
+  #minecraft-sim .sim-saved-panel { margin-top: var(--sim-gap); }
+  #minecraft-sim .sim-saved-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; padding: 0 14px 8px; }
+  #minecraft-sim .sim-saved-controls label { min-width: min(250px, 100%); max-width: 100%; }
+  #minecraft-sim .sim-saved-note { padding: 0 14px 14px; overflow-wrap: anywhere; }
   #minecraft-sim .sim-tick-value { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
   #minecraft-sim .sim-tick-value input { width: 90px; }
   #minecraft-sim .sim-run-state { color: var(--sim-green); font-weight: 650; }
