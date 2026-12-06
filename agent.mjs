@@ -13,6 +13,22 @@ const bareEntityName = entity => entity.name || entity.type;
 const point = position => position.toArray().map(value => Math.round(value * 10) / 10);
 const landmarkIds = new WeakMap();
 
+export function agentInventory(bot) {
+  if (!bot?.inventory) return null;
+  const player = bot.inventory;
+  const window = bot.currentWindow;
+  const storage = window && window.hotbarStart - window.inventoryStart === 27 ? window : player;
+  const item = stack => stack ? { name: stack.displayName || stack.name, count: stack.count } : null;
+  return {
+    backpack: storage.slots.slice(storage.inventoryStart, storage.hotbarStart).map(item),
+    hotbar: storage.slots.slice(storage.hotbarStart, storage.inventoryEnd).map(item),
+    selected: bot.quickBarSlot,
+    equipment: Object.fromEntries(['head', 'torso', 'legs', 'feet', 'off-hand'].map(slot => [
+      slot, item(player.slots[bot.getEquipmentDestSlot(slot)]),
+    ])),
+  };
+}
+
 export function openBot(agent, port) {
   const bot = mineflayer.createBot({
     host: '127.0.0.1', port, version, username: agent.username, auth: 'offline',

@@ -15,6 +15,7 @@ const controller = find('controller');
 const openAIModel = find('openai-model');
 const storageKey = 'mc-sim-setup-v1';
 const tiles = new Map();
+const openInventories = new Set();
 let settings;
 let state;
 let busy = null;
@@ -286,6 +287,54 @@ function readableDimension(name) {
   return { overworld: 'Overworld', the_nether: 'Nether', the_end: 'End' }[name] || name || '';
 }
 
+function inventoryGroup(title, items, labels = [], selected = null) {
+  const group = element('div', 'sim-inventory-group');
+  const list = element('ol', 'sim-inventory-slots');
+  list.setAttribute('aria-label', title);
+  items.forEach((item, index) => {
+    const cell = element('li', 'sim-inventory-slot');
+    if (index === selected) cell.setAttribute('aria-current', 'true');
+    if (labels[index]) cell.append(element('span', 'sim-muted sim-slot-label', labels[index]));
+    if (item) {
+      cell.append(element('span', 'sim-slot-item', item.name));
+      if (item.count > 1) cell.append(element('span', 'sim-muted sim-slot-count', '×' + item.count));
+    } else {
+      cell.append(element('span', 'sim-sr', 'Empty'));
+    }
+    list.append(cell);
+  });
+  group.append(element('h3', '', title), list);
+  return group;
+}
+
+function renderInventory(tile, agent) {
+  const open = openInventories.has(agent.id);
+  tile.inventory.hidden = !open;
+  tile.inventoryButton.setAttribute('aria-expanded', String(open));
+  const label = open ? 'Hide inventory' : 'Inventory';
+  setText(tile.inventoryButton, label);
+  tile.inventoryButton.setAttribute('aria-label', label + ' for ' + agent.name);
+  if (!open) return;
+
+  const inventory = agent.inventory;
+  const key = JSON.stringify(inventory);
+  if (tile.inventoryKey === key) return;
+  tile.inventoryKey = key;
+  if (!inventory) {
+    const status = inventory === null ? 'Inventory unavailable.' : 'Loading inventory…';
+    tile.inventory.replaceChildren(element('p', 'sim-muted', status));
+    return;
+  }
+  const hotbarNumbers = inventory.hotbar.map((_, index) => String(index + 1));
+  const gear = inventory.equipment;
+  tile.inventory.replaceChildren(
+    inventoryGroup('Hotbar', inventory.hotbar, hotbarNumbers, inventory.selected),
+    inventoryGroup('Backpack', inventory.backpack),
+    inventoryGroup('Equipment', [gear.head, gear.torso, gear.legs, gear.feet, gear['off-hand']],
+      ['Head', 'Chest', 'Legs', 'Feet', 'Off hand']),
+  );
+}
+
 function renderCameras(run) {
   if (!monitorOpen || !run || ['stopped', 'failed'].includes(run.phase)) {
     grid.replaceChildren();
@@ -314,15 +363,27 @@ function renderCameras(run) {
       const identity = element('div', 'sim-camera-identity');
       identity.append(name, element('span', 'sim-camera-team', team.name));
       const meta = element('span', 'sim-muted');
+      const inventory = element('section', 'sim-camera-inventory');
+      inventory.id = 'sim-inventory-' + agent.id;
+      inventory.setAttribute('aria-label', 'Inventory for ' + agent.name);
+      inventory.hidden = true;
+      const inventoryButton = button('Inventory', 'sim-quiet sim-inventory-button', () => {
+        if (openInventories.has(agent.id)) openInventories.delete(agent.id);
+        else openInventories.add(agent.id);
+        renderCameras(state.run);
+      });
+      inventoryButton.setAttribute('aria-controls', inventory.id);
+      const tools = element('div', 'sim-camera-tools');
+      tools.append(meta, inventoryButton);
       const label = element('div', 'sim-camera-label');
-      label.append(identity, meta);
+      label.append(identity, tools);
       const plan = element('p', 'sim-camera-strategy');
       const summary = element('span');
       plan.append(element('strong', '', 'Strategy'), ' ', summary);
       const detail = element('p', 'sim-camera-detail sim-muted');
-      node.append(view, label, plan, detail);
+      node.append(view, label, plan, detail, inventory);
       grid.append(node);
-      tile = { node, view, meta, summary, detail, name, source: null };
+      tile = { node, view, meta, summary, detail, name, inventory, inventoryButton, inventoryKey: null, source: null };
       tiles.set(agent.id, tile);
     }
     tile.node.hidden = Boolean(cameraFocus && cameraFocus !== agent.id);
@@ -343,6 +404,7 @@ function renderCameras(run) {
     setText(tile.meta, [readableDimension(agent.dimension), health].filter(Boolean).join(' · '));
     setText(tile.summary, agent.strategy || 'Waiting for a strategy…');
     setText(tile.detail, [agent.action, agent.detail].filter(Boolean).join(' · '));
+    renderInventory(tile, agent);
   }
 }
 
@@ -421,6 +483,7 @@ function render() {
   if ((run?.id ?? null) !== lastRunId) {
     lastRunId = run?.id ?? null;
     cameraFocus = null;
+    openInventories.clear();
     tiles.clear();
     grid.replaceChildren();
     tickEdited = false;
@@ -452,7 +515,13 @@ function render() {
 }
 
 async function refresh() {
-  const response = await fetch('/api/state');
+  const search = new URLSearchParams();
+  if (monitorOpen && active(state?.run)) {
+    for (const id of openInventories) {
+      if (!cameraFocus || cameraFocus === id) search.append('inventory', id);
+    }
+  }
+  const response = await fetch(search.size ? '/api/state?' + search.toString() : '/api/state');
   if (!response.ok) throw new Error('The dashboard did not respond.');
   state = await response.json();
   if (!settings) initialize();

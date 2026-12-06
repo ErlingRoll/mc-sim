@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { openBot, controlAgent, waitForBot } from './agent.mjs';
+import { agentInventory, openBot, controlAgent, waitForBot } from './agent.mjs';
 import { stopControls } from './actions.mjs';
 import { Minecraft } from './minecraft.mjs';
 import { OpenAIRate } from './openai-rate.mjs';
@@ -265,7 +265,7 @@ export class Run {
     return { status, remainingSeconds };
   }
 
-  snapshot() {
+  snapshot(inventoryFor = new Set()) {
     const elapsedMs = Math.floor(this.clock.elapsed());
     const chat = [this.allChat, ...this.teamChat.values()].flat().sort((a, b) => a.id - b.id);
     return {
@@ -280,6 +280,7 @@ export class Run {
           id, username, name, team, action, detail, strategy, connected,
           dimension: bot?.game?.dimension, health: bot?.health, food: bot?.food,
           view: connected && bot?.entity && ['running', 'paused'].includes(this.phase) ? bot.cameraView : null,
+          ...(inventoryFor.has(id) ? { inventory: connected ? agentInventory(bot) : null } : {}),
         };
       }),
     };

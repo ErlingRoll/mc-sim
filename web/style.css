@@ -132,7 +132,7 @@ body { margin: 0; background: #161917; }
   #minecraft-sim .sim-chat-message { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; padding: 8px 0; border-top: 1px solid var(--sim-edge); overflow-wrap: anywhere; }
   #minecraft-sim .sim-chat-message time { font-variant-numeric: tabular-nums; }
   #minecraft-sim .sim-chat-message-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
-  #minecraft-sim #sim-cameras { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 0 14px 14px; }
+  #minecraft-sim #sim-cameras { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 12px; padding: 0 14px 14px; }
   #minecraft-sim .sim-camera { overflow: hidden; border: 1px solid var(--sim-edge); border-radius: 6px; background: var(--sim-raised); }
 #minecraft-sim .sim-camera-view { display: grid; place-items: center; position: relative; aspect-ratio: 16 / 9; background: var(--sim-page); }
 #minecraft-sim .sim-camera-view iframe { position: absolute; inset: 0; width: 100%; height: 100%; display: block; border: 0; }
@@ -141,12 +141,25 @@ body { margin: 0; background: #161917; }
 #minecraft-sim #sim-cameras:is(.sim-camera-focused, :has(.sim-camera:only-child)) { grid-template-columns: minmax(0, 1fr); }
 #minecraft-sim .sim-camera-panel #sim-cameras.sim-camera-focused .sim-camera-view { max-height: 75vh; }
   #minecraft-sim .sim-camera-label { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 2px 10px; padding: 7px 9px; overflow-wrap: anywhere; }
+  #minecraft-sim .sim-camera-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
   #minecraft-sim .sim-camera-identity { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; color: var(--team-ink, var(--sim-text)); }
   #minecraft-sim .sim-camera-identity .sim-camera-name { min-height: 32px; max-width: 100%; background: transparent; color: inherit; padding: 4px 7px; text-align: start; }
   #minecraft-sim .sim-camera-team { font-size: 12px; }
 #minecraft-sim .sim-camera-strategy { padding: 0 9px 5px; font-size: 13px; overflow-wrap: anywhere; }
 #minecraft-sim .sim-camera-strategy strong { margin-inline-end: 3px; }
 #minecraft-sim .sim-camera-detail { padding: 0 9px 9px; overflow-wrap: anywhere; }
+  #minecraft-sim .sim-camera-inventory { display: grid; gap: 12px; padding: 10px 9px; border-top: 1px solid var(--sim-edge); container: inventory / inline-size; }
+  #minecraft-sim .sim-inventory-group h3 { margin-bottom: 5px; font-size: 13px; }
+  #minecraft-sim .sim-inventory-slots { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 4px; list-style: none; margin: 0; padding: 0; }
+  #minecraft-sim .sim-inventory-slots[aria-label="Equipment"] { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  #minecraft-sim .sim-inventory-slot { display: grid; align-content: start; gap: 2px; min-height: 36px; padding: 4px 5px; border: 1px solid var(--sim-edge); border-radius: 5px; background: var(--sim-page); font-size: 12px; overflow-wrap: anywhere; }
+  #minecraft-sim .sim-inventory-slot[aria-current="true"] { border-color: var(--sim-accent); background: color-mix(in srgb, var(--sim-accent) 10%, var(--sim-page)); }
+  #minecraft-sim .sim-inventory-slot[aria-current="true"] .sim-slot-label { color: var(--sim-accent); font-weight: 700; }
+  #minecraft-sim .sim-slot-count { text-align: end; font-variant-numeric: tabular-nums; }
+  @container inventory (max-width: 430px) {
+    #minecraft-sim .sim-inventory-slots { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    #minecraft-sim .sim-inventory-slots[aria-label="Equipment"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
   #minecraft-sim #sim-progress { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(235px,100%),1fr)); gap: 10px; padding: 0 14px 14px; }
   #minecraft-sim #sim-progress:empty { display: none; }
   #minecraft-sim .sim-progress-team { min-width: 0; padding: 9px 11px; border: 1px solid var(--sim-edge); border-radius: 6px; }

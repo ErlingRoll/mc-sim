@@ -130,7 +130,24 @@ test('vanilla server enforces grace and reports actual chat, plans, health and g
 
   const view = cedar.cameraView;
   assert.equal(run.camera('agent-1', view), cedar);
-  await run.minecraft.batch(['give SimAgent1 minecraft:trident', 'execute in minecraft:the_nether run tp SimAgent1 0 100 0']);
+  await run.minecraft.batch([
+    'item replace entity SimAgent1 hotbar.3 with minecraft:trident',
+    'item replace entity SimAgent1 inventory.0 with minecraft:torch 17',
+    'item replace entity SimAgent1 armor.head with minecraft:iron_helmet',
+    'item replace entity SimAgent1 weapon.offhand with minecraft:shield',
+  ]);
+  cedar.setQuickBarSlot(3);
+  const readCedar = () => run.snapshot(new Set(['agent-1'])).agents[0].inventory;
+  await until(() => readCedar()?.hotbar[3]?.name === 'Trident' && readCedar().equipment['off-hand']?.name === 'Shield', 'inventory packets');
+  const inventory = readCedar();
+  assert.equal(inventory.backpack.length, 27);
+  assert.equal(inventory.hotbar.length, 9);
+  assert.equal(inventory.selected, 3);
+  assert.deepEqual(inventory.backpack[0], { name: 'Torch', count: 17 });
+  assert.deepEqual(inventory.equipment.head, { name: 'Iron Helmet', count: 1 });
+  assert.equal(run.snapshot(new Set(['agent-1'])).agents[1].inventory, undefined);
+  assert.equal(run.snapshot().agents[0].inventory, undefined);
+  await run.minecraft.batch(['execute in minecraft:the_nether run tp SimAgent1 0 100 0']);
   await until(() => run.snapshot().teams[0].progress.trident && run.snapshot().teams[0].progress.nether, 'Nether and trident goals');
   assert.equal(run.camera('agent-1', view), null);
   await run.minecraft.batch(['execute in minecraft:the_end run tp SimAgent1 0 100 0']);

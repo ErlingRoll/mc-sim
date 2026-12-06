@@ -71,17 +71,18 @@ export async function launchDashboard({
 
   async function handle(request, response) {
     if (request.headers.host !== new URL(origin).host) return json(response, 403, { error: 'Use the loopback dashboard address.' });
-    const path = new URL(request.url, origin).pathname;
+    const { pathname: path, searchParams } = new URL(request.url, origin);
     if (await cameras.handle(request, response, path)) return;
     if (request.method === 'GET' && staticFiles.has(path)) {
       const { body, type } = staticFiles.get(path);
       return send(response, 200, type, body);
     }
     if (request.method === 'GET' && path === '/api/state') {
+      const inventoryFor = new Set(searchParams.getAll('inventory').slice(0, limits.agents));
       return json(response, 200, {
         version, minecraftPort, setupError, goalFlags, limits,
         defaults: { ...defaults, controller: { provider: model ? 'configured' : 'builtin' } },
-        model: model?.name ?? null, openAIReady: Boolean(openAI), run: current?.snapshot() ?? null,
+        model: model?.name ?? null, openAIReady: Boolean(openAI), run: current?.snapshot(inventoryFor) ?? null,
       });
     }
     if (request.method === 'GET' && path === '/api/events' && current?.log && !current.logError) {
