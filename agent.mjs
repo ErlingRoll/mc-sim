@@ -6,6 +6,7 @@ import { minecraftViewDistance } from './camera-settings.mjs';
 import { executeAction, inventory, nearbyEntities, stopControls } from './actions.mjs';
 import { modelDecision } from './model.mjs';
 import { survivalDecision } from './strategy.mjs';
+import { createExplorer } from './exploration.mjs';
 
 const landmarks = /(?:_log|_stem|_ore|portal|crafting_table|furnace|obsidian|^water$|^lava$|^gravel$|^stone$|^chest$)/;
 const bareEntityName = entity => entity.name || entity.type;
@@ -120,11 +121,7 @@ async function act(bot, action, context, phaseSignal) {
 export async function controlAgent(bot, agent, context, model, stopSignal) {
   const recent = [];
   let attempt = 0;
-  let heading = Math.random() * 360;
-  const actionContext = {
-    ...context,
-    heading: () => { heading = (heading + (Math.random() - 0.35) * 155) % 360; return heading; },
-  };
+  const actionContext = { ...context, exploreTarget: createExplorer() };
   while (!stopSignal.aborted && agent.connected) {
     const phaseSignal = context.phaseSignal();
     if (!phaseSignal || !bot.isAlive || !bot.entity) {

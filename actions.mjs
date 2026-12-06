@@ -111,11 +111,16 @@ export async function executeAction(bot, action, context, signal) {
       await delay(750, undefined, { signal });
       return 'Waited.';
     case 'explore': {
-      const heading = Number.isFinite(action.direction) ? action.direction : context.heading();
-      const angle = heading * Math.PI / 180;
-      const distance = 10 + Math.random() * 8;
-      await walk(new GoalNearXZ(Math.floor(x + Math.cos(angle) * distance), Math.floor(z + Math.sin(angle) * distance), 3));
-      return 'Explored.';
+      let target;
+      if (Number.isFinite(action.direction)) {
+        const angle = action.direction * Math.PI / 180;
+        const distance = 10 + Math.random() * 8;
+        target = { x: Math.floor(x + Math.cos(angle) * distance), z: Math.floor(z + Math.sin(angle) * distance) };
+      } else {
+        target = context.exploreTarget(bot.entity.position, bot.game.dimension);
+      }
+      await walk(new GoalNearXZ(target.x, target.z, 3));
+      return 'Explored toward x ' + target.x + ', z ' + target.z + '.';
     }
     case 'move': {
       const pos = coordinates(bot, { ...action, y: action.y ?? y });

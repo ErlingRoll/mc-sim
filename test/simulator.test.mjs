@@ -4,8 +4,21 @@ import { defaults, minecraftSeed, readConfig } from '../config.mjs';
 import { decisionMessages, modelFromEnvironment } from '../model.mjs';
 import { ActiveClock, Run, observedGoals } from '../run.mjs';
 import { survivalDecision } from '../strategy.mjs';
+import { createExplorer } from '../exploration.mjs';
 
 const config = () => structuredClone(defaults);
+
+test('exploration keeps moving forward and avoids recently attempted routes', () => {
+  const explore = createExplorer(0);
+  const origin = { x: 0, z: 0 };
+  const first = explore(origin, 'overworld');
+  assert.deepEqual(first, { x: 16, z: 0 });
+  assert.deepEqual(explore(first, 'overworld'), { x: 32, z: 0 });
+
+  const blocked = createExplorer(0);
+  const targets = Array.from({ length: 5 }, () => blocked(origin, 'overworld'));
+  assert.equal(new Set(targets.map(target => target.x + '/' + target.z)).size, targets.length);
+});
 
 test('world seeds use the Java numeric and text forms', () => {
   assert.equal(minecraftSeed('0'), '0');
