@@ -137,7 +137,7 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
       } catch (error) {
         if (!phaseSignal.aborted) {
           agent.detail = 'Model unavailable: ' + error.message.slice(0, 160);
-          if (agent.instructions) {
+          if (agent.instructions || model.api === 'responses') {
             await delay(3500, undefined, { signal: phaseSignal }).catch(() => {});
             continue;
           }

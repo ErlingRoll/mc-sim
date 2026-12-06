@@ -88,7 +88,8 @@ export class Run {
       signal.throwIfAborted();
       this.log = createWriteStream(join(this.dir, 'events.ndjson'), { flags: 'a' });
       this.log.on('error', error => { this.logError = error.message; });
-      this.record('world', { seed: this.config.world.resolvedSeed, goals: this.config.goals, pvp: this.config.pvp, chat: this.config.chat });
+      this.record('world', { seed: this.config.world.resolvedSeed, goals: this.config.goals, pvp: this.config.pvp,
+        chat: this.config.chat, model: this.model?.name ?? null });
       await this.minecraft.start(signal);
       signal.throwIfAborted();
       if (this.localBots) {
@@ -260,7 +261,7 @@ export class Run {
   snapshot() {
     const elapsedMs = Math.floor(this.clock.elapsed());
     return {
-      id: this.id, phase: this.phase, error: this.error, logError: this.logError,
+      id: this.id, phase: this.phase, error: this.error, logError: this.logError, model: this.model?.name ?? null,
       seed: this.config.world.resolvedSeed, goals: this.config.goals, elapsedMs,
       tickRate: this.tickRate, chat: this.chat, chatSettings: this.config.chat,
       pvp: this.pvpState(elapsedMs),

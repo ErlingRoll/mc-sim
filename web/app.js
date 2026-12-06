@@ -11,6 +11,8 @@ const tickButton = find('apply-tick');
 const filter = find('chat-filter');
 const grid = find('cameras');
 const cameraPanel = find('camera-panel');
+const controller = find('controller');
+const openAIModel = find('openai-model');
 const storageKey = 'mc-sim-setup-v1';
 const tiles = new Map();
 let settings;
@@ -23,6 +25,9 @@ let lastProgress;
 let lastChat;
 let tickEdited = false;
 let savedSeedMode;
+let openAIModels;
+let loadingModels = false;
+let modelsError;
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -50,7 +55,9 @@ function alert(message) {
 function readSettings(defaults) {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey));
-    if (saved?.teams?.length && saved.world && saved.pvp && saved.chat && Array.isArray(saved.goals)) return saved;
+    if (saved?.teams?.length && saved.world && saved.pvp && saved.chat && Array.isArray(saved.goals)) {
+      return { ...saved, controller: saved.controller ?? structuredClone(defaults.controller) };
+    }
   } catch {
     // Storage can be unavailable in a private browsing session.
   }
@@ -93,14 +100,50 @@ function syncSetup() {
   grace.disabled = !settings.pvp.enabled;
   setText(find('goal-count'), settings.goals.length ? settings.goals.length + ' selected' : 'Select at least one');
   const agents = settings.teams.flatMap(team => team.agents);
-  const needsModel = !state.model && agents.some(agent => agent.instructions.trim());
+  const openAISelected = settings.controller.provider === 'openai';
+  const configured = settings.controller.provider === 'configured' && Boolean(state.model);
+  const openAIValid = Boolean(openAISelected && openAIModels?.includes(settings.controller.model));
+  const needsModel = !configured && !openAIValid && agents.some(agent => agent.instructions.trim());
+  find('openai-model-label').hidden = !openAISelected || !state.openAIReady;
+  openAIModel.disabled = !openAIModels?.length || loadingModels;
+  let modelNote = '';
+  if (openAISelected) {
+    if (!state.openAIReady) modelNote = 'Set MC_SIM_OPENAI_API_KEY and restart the launcher to connect OpenAI.';
+    else if (loadingModels) modelNote = 'Loading OpenAI models…';
+    else if (modelsError) modelNote = modelsError;
+    else if (openAIModels?.length === 0) modelNote = 'No supported text models are available for this API key.';
+  }
+  setText(find('controller-note'), modelNote);
+  find('controller-note').hidden = !modelNote;
+  find('retry-models').hidden = !openAISelected || !modelsError || loadingModels;
   start.disabled = Boolean(busy || state.setupError || inProgress(state.run) || !settings.goals.length ||
+    (openAISelected && !openAIValid) ||
     (seeded && !seed.value.trim()) || (settings.pvp.enabled && (!grace.validity.valid || grace.value === '')) ||
     !settings.teams.length || settings.teams.some(team => !team.name.trim() || !team.agents.length) ||
     agents.some(agent => !agent.name.trim()) || needsModel);
-  setText(find('model'), state.model ? 'Model: ' + state.model : needsModel
-    ? 'Set MC_SIM_MODEL and MC_SIM_MODEL_URL in the launcher to use written instructions.'
-    : 'Built-in agent strategy available. Connect a model to use written instructions.');
+  setText(find('model'), needsModel ? 'Choose a model to use written instructions.' : '');
+}
+
+async function loadOpenAIModels() {
+  if (settings.controller.provider !== 'openai' || !state.openAIReady || openAIModels || loadingModels) return;
+  loadingModels = true;
+  modelsError = null;
+  syncSetup();
+  try {
+    const response = await fetch('/api/openai-models', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    openAIModels = data.models;
+    openAIModel.replaceChildren(new Option('Choose a model', ''), ...openAIModels.map(name => new Option(name, name)));
+    openAIModel.value = openAIModels.includes(settings.controller.model) ? settings.controller.model : '';
+  } catch (error) {
+    modelsError = error.message;
+  } finally {
+    loadingModels = false;
+    syncSetup();
+  }
 }
 
 function bindField(labelText, value, maxLength, onInput, tag = 'input') {
@@ -188,6 +231,12 @@ function renderTeams() {
 
 function initialize() {
   settings = readSettings(state.defaults);
+  if (state.model) controller.append(new Option(state.model + ' · configured server', 'configured'));
+  if (!Array.from(controller.options).some(option => option.value === settings.controller?.provider)) {
+    settings.controller = structuredClone(state.defaults.controller);
+  }
+  controller.value = settings.controller.provider;
+  controller.disabled = false;
   const goals = find('goals');
   for (const [value, label] of Object.entries(state.goalFlags)) {
     const row = element('label');
@@ -210,6 +259,7 @@ function initialize() {
   tick.max = state.limits.maxTickRate;
   renderTeams();
   if (state.run) tabs(true);
+  void loadOpenAIModels();
 }
 
 function updateChoices() {
@@ -379,6 +429,7 @@ function render() {
   setText(find('elapsed'), duration(run?.elapsedMs ?? 0));
   setText(find('pvp-state'), !run ? '—' : run.pvp.status === 'active' ? 'On' : run.pvp.status === 'off' ? 'Off'
     : 'Grace · ' + run.pvp.remainingSeconds + 's');
+  setText(find('run-model'), run ? run.model ?? 'Built-in rules' : '—');
   pause.disabled = busy || !active(run);
   setText(pause, run?.phase === 'paused' ? 'Resume' : 'Pause');
   stop.disabled = busy || !inProgress(run) || run.phase === 'stopping';
@@ -425,6 +476,18 @@ async function control(action, body = {}) {
 setupTab.addEventListener('click', () => tabs(false));
 monitorTab.addEventListener('click', () => tabs(true));
 find('setup').addEventListener('change', updateChoices);
+controller.addEventListener('change', () => {
+  settings.controller.provider = controller.value;
+  saveSettings();
+  syncSetup();
+  void loadOpenAIModels();
+});
+openAIModel.addEventListener('change', () => {
+  settings.controller.model = openAIModel.value;
+  saveSettings();
+  syncSetup();
+});
+find('retry-models').addEventListener('click', loadOpenAIModels);
 seed.addEventListener('input', updateChoices);
 grace.addEventListener('input', updateChoices);
 find('add-team').addEventListener('click', () => {

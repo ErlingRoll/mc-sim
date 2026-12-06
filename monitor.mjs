@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { createCameras } from './camera.mjs';
 import { defaults, goalFlags, limits, readConfig, wholeNumber } from './config.mjs';
 import { checkSetup, version, runtime } from './minecraft.mjs';
-import { modelFromEnvironment } from './model.mjs';
+import { modelFromEnvironment, openAIFromEnvironment, selectController } from './model.mjs';
 import { Run } from './run.mjs';
 
 const host = '127.0.0.1';
@@ -48,7 +48,7 @@ async function readJson(request) {
 }
 
 export async function launchDashboard({
-  port = 8770, minecraftPort = 25568, stateDir = join(runtime, 'runs'), model = null,
+  port = 8770, minecraftPort = 25568, stateDir = join(runtime, 'runs'), model = null, openAI = null,
 } = {}) {
   let current = null;
   let operations = Promise.resolve();
@@ -63,8 +63,8 @@ export async function launchDashboard({
     return pending;
   }
 
-  function start(config) {
-    current = new Run(config, { port: minecraftPort, stateDir, model });
+  function start(config, selectedModel) {
+    current = new Run(config, { port: minecraftPort, stateDir, model: selectedModel });
     void current.start().catch(console.error);
     return { id: current.id };
   }
@@ -79,8 +79,9 @@ export async function launchDashboard({
     }
     if (request.method === 'GET' && path === '/api/state') {
       return json(response, 200, {
-        version, minecraftPort, setupError, defaults, goalFlags, limits,
-        model: model?.name ?? null, run: current?.snapshot() ?? null,
+        version, minecraftPort, setupError, goalFlags, limits,
+        defaults: { ...defaults, controller: { provider: model ? 'configured' : 'builtin' } },
+        model: model?.name ?? null, openAIReady: Boolean(openAI), run: current?.snapshot() ?? null,
       });
     }
     if (request.method === 'GET' && path === '/api/events' && current?.log && !current.logError) {
@@ -96,11 +97,22 @@ export async function launchDashboard({
       return json(response, 403, { error: 'Use the controls in the local dashboard.' });
     }
     const action = path.slice('/api/'.length);
+    if (action === 'openai-models') {
+      if (!openAI) return json(response, 409, { error: 'Set MC_SIM_OPENAI_API_KEY in the launcher to list OpenAI models.' });
+      try {
+        return json(response, 200, { models: await openAI.list() });
+      } catch (error) {
+        return json(response, 502, { error: error.message });
+      }
+    }
     if (!['start', 'pause', 'resume', 'stop', 'restart', 'tick'].includes(action)) return json(response, 404, { error: 'Unknown control.' });
-    let config, rate;
+    let config, rate, selectedModel;
     try {
       const body = await readJson(request);
-      if (action === 'start') config = readConfig(body, { modelReady: Boolean(model) });
+      if (action === 'start') {
+        selectedModel = await selectController(body?.controller, model, openAI);
+        config = readConfig(body, { modelReady: Boolean(selectedModel) });
+      }
       if (action === 'tick') rate = wholeNumber(body?.rate, 'Tick speed', limits.minTickRate, limits.maxTickRate);
     } catch (error) {
       return json(response, 400, { error: error.message });
@@ -111,12 +123,12 @@ export async function launchDashboard({
         if (action === 'start') {
           if (setupError) throw new Error(setupError);
           if (current && !['stopped', 'failed'].includes(current.phase)) throw new Error('Stop the current run before starting a new one.');
-          return start(config);
+          return start(config, selectedModel);
         }
         if (!current) throw new Error('Start a run first.');
         if (action === 'restart') {
           await current.exclusive(() => current.finish('stopped'));
-          return start(current.config);
+          return start(current.config, current.model);
         }
         await current.exclusive(() => {
           if (action === 'pause') return current.pause();
@@ -172,6 +184,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       minecraftPort: wholeNumber(Number(values['minecraft-port']), 'Minecraft port', 1024, 65535),
       stateDir: resolve(values['state-dir']),
       model: modelFromEnvironment(),
+      openAI: openAIFromEnvironment(),
     });
     console.log('Minecraft Control Room: ' + app.origin);
     const close = () => app.close().catch(error => { console.error(error); process.exitCode = 1; });

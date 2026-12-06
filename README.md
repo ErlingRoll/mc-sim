@@ -32,7 +32,20 @@ With a blank instructions field and no model selected, agents use a built-in sur
 
 At each decision, agents see whether PvP is off for the run, active, or still in grace, with seconds remaining. Model-driven agents can plan around that countdown. The built-in policy can prepare a weapon when a rival is nearby and grace is about to end.
 
-Connect an OpenAI-compatible chat completions server to use natural-language instructions or model-driven planning. For example, set these in PowerShell before launching:
+### Select an OpenAI model
+
+Set `MC_SIM_OPENAI_API_KEY` in the launcher environment. The standard `OPENAI_API_KEY` also works. From PowerShell 7:
+
+```powershell
+$env:MC_SIM_OPENAI_API_KEY = Read-Host -MaskInput 'OpenAI API key'
+npm.cmd start
+```
+
+In **Agent setup → Agent model**, choose **OpenAI**, then select one of the available text models. The chosen model controls every agent in that run, and the Monitor shows its name. The launcher uses the key to [list models](https://developers.openai.com/api/reference/resources/models/methods/list) and [generate agent decisions](https://developers.openai.com/api/reference/resources/responses/methods/create). Each running agent can make repeated billable model calls. The launcher keeps the key on the server and sends relevant in-game observations to that model. If a model request fails, the agent displays the problem and waits to retry.
+
+### Use a configured model server
+
+You can also connect an OpenAI-compatible chat completions server to use natural-language instructions or model-driven planning. For example, set these in PowerShell before launching:
 
 ```powershell
 $env:MC_SIM_MODEL_URL = 'http://127.0.0.1:11434/v1'

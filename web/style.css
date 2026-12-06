@@ -72,11 +72,13 @@ body { margin: 0; background: #161917; }
 #minecraft-sim #sim-grace { width: min(120px, 100%); }
 #minecraft-sim input:disabled { opacity: .62; }
   #minecraft-sim .sim-field { display: grid; min-width: 0; gap: 4px; color: var(--sim-soft); font-size: 12px; }
-  #minecraft-sim :is(.sim-field input, .sim-field textarea) {
+  #minecraft-sim .sim-field :is(input, textarea, select) {
     width: 100%; min-width: 0; min-height: 44px; padding: 7px 9px; border: 1px solid var(--sim-edge);
     border-radius: 6px; color: var(--sim-text); background: var(--sim-page); font-size: 14px;
   }
   #minecraft-sim .sim-field textarea { min-height: 67px; resize: vertical; }
+  #minecraft-sim .sim-controller-options { display: grid; gap: 8px; padding: 0 14px 14px; }
+  #minecraft-sim #sim-retry-models { justify-self: start; }
   #minecraft-sim .sim-optional { font-weight: 400; color: var(--sim-soft); }
   #minecraft-sim .sim-roster-head { flex-wrap: wrap; align-items: flex-start; padding-bottom: 12px; }
   #minecraft-sim .sim-roster-head p { margin-top: 4px; }
@@ -165,5 +167,5 @@ body { margin: 0; background: #161917; }
     #minecraft-sim .sim-brand { font-size: 12px; gap: 6px; }
     #minecraft-sim .sim-main { padding-block: 17px; }
     #minecraft-sim .sim-intro { align-items: start; }
-    #minecraft-sim :is(.sim-field input, .sim-field textarea, .sim-team-name input) { font-size: 16px; }
+    #minecraft-sim :is(.sim-field input, .sim-field textarea, .sim-field select, .sim-team-name input) { font-size: 16px; }
   }

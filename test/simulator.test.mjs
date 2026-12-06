@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { defaults, minecraftSeed, readConfig } from '../config.mjs';
-import { decisionMessages, modelFromEnvironment } from '../model.mjs';
+import { decisionMessages, modelDecision, modelFromEnvironment, openAIFromEnvironment, selectController } from '../model.mjs';
 import { ActiveClock, Run, observedGoals } from '../run.mjs';
 import { survivalDecision } from '../strategy.mjs';
 import { createExplorer } from '../exploration.mjs';
@@ -122,4 +122,39 @@ test('blank agent instructions add zero operator guidance', () => {
   assert.match(guided[1].content, /Explore the rivers first/);
   assert.equal(blank.at(-1).content, guided.at(-1).content);
   assert.equal(modelFromEnvironment({ MC_SIM_MODEL: 'local', MC_SIM_MODEL_URL: 'http://127.0.0.1:11434/v1' }).url.pathname, '/v1/chat/completions');
+});
+
+test('OpenAI selection lists supported models and uses the selected model for decisions', async t => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url.origin, 'https://api.openai.com');
+    assert.equal(options.headers.authorization, 'Bearer fake-test-key');
+    requests.push(String(url.pathname));
+    if (url.pathname === '/v1/models') return Response.json({
+      data: ['gpt-6.2-sol', 'gpt-6-luna', 'gpt-image-2.6', 'gpt-6-cyber', 'gpt-4', 'gpt-6-luna'].map(id => ({ id })),
+    });
+    const body = JSON.parse(options.body);
+    assert.equal(body.model, 'gpt-6-luna');
+    assert.equal(body.store, false);
+    assert.equal(body.input.at(-1).content, '{"pendingGoals":["nether"]}');
+    return Response.json({ output: [
+      { type: 'reasoning' },
+      { type: 'message', content: [{ type: 'output_text', text: '{"action":"explore"}' }] },
+    ] });
+  });
+  const openAI = openAIFromEnvironment({ MC_SIM_OPENAI_API_KEY: 'fake-test-key' });
+  assert.deepEqual(await openAI.list(), ['gpt-6.2-sol', 'gpt-6-luna']);
+  await assert.rejects(selectController({ provider: 'openai', model: 'gpt-image-2.6' }, null, openAI), /available models/);
+  const selected = await selectController({ provider: 'openai', model: 'gpt-6-luna' }, null, openAI);
+  const decision = await modelDecision(selected, '', { pendingGoals: ['nether'] }, new AbortController().signal);
+  assert.deepEqual(decision, { action: 'explore' });
+  assert.deepEqual(requests, ['/v1/models', '/v1/responses']);
+});
+
+test('built-in and configured controllers preserve the previous defaults', async () => {
+  const configured = { name: 'old-controller' };
+  assert.equal(await selectController(undefined, configured, null), configured);
+  assert.equal(await selectController({ provider: 'builtin' }, configured, null), null);
+  assert.equal(await selectController({ provider: 'configured' }, configured, null), configured);
+  await assert.rejects(selectController({ provider: 'openai', model: 'gpt-6-luna' }, configured, null), /MC_SIM_OPENAI_API_KEY/);
 });

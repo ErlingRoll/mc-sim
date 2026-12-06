@@ -56,6 +56,27 @@
           <p class="sim-muted sim-goal-note">Each team works together to complete all selected flags.</p>
         </section>
 
+        <section class="sim-panel" aria-labelledby="sim-controller-title">
+          <header class="sim-section-head"><h2 id="sim-controller-title">Agent model</h2></header>
+          <div class="sim-controller-options">
+            <label class="sim-field">
+              <span>Controller</span>
+              <select id="sim-controller" disabled>
+                <option value="builtin">Built-in rules</option>
+                <option value="openai">OpenAI</option>
+              </select>
+            </label>
+            <label class="sim-field" id="sim-openai-model-label" hidden>
+              <span>OpenAI model</span>
+              <select id="sim-openai-model" disabled>
+                <option value="">Choose a model</option>
+              </select>
+            </label>
+            <p id="sim-controller-note" class="sim-muted" role="status" hidden></p>
+            <button id="sim-retry-models" type="button" hidden>Retry model list</button>
+          </div>
+        </section>
+
         <section class="sim-panel" aria-labelledby="sim-chat-setup-title">
           <header class="sim-section-head"><h2 id="sim-chat-setup-title">Agent chat</h2></header>
           <fieldset class="sim-chat-options">
@@ -109,6 +130,7 @@
             <strong id="sim-run-seed">—</strong>
             <span class="sim-muted">Active time <strong id="sim-elapsed">0:00</strong></span>
             <span class="sim-muted">PvP <strong id="sim-pvp-state">—</strong></span>
+            <span class="sim-muted">Controller <strong id="sim-run-model">—</strong></span>
           </div>
           <div class="sim-run-interactions">
             <div class="sim-run-buttons" aria-label="Run actions">

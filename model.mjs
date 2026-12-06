@@ -1,5 +1,58 @@
 import { actionGuide } from './actions.mjs';
 
+const openAIBase = 'https://api.openai.com/v1/';
+const generalText = /^(?:gpt-[56](?:\.\d+)?|gpt-4(?:o|\.1)|o[134])(?:-|$)/;
+const specialized = /(?:^|-)(?:audio|realtime|image|transcribe|tts|cyber|codex|search)(?:-|$)/;
+
+export function openAIFromEnvironment(env = process.env) {
+  const key = env.MC_SIM_OPENAI_API_KEY?.trim() || env.OPENAI_API_KEY?.trim();
+  if (!key) return null;
+  let available;
+  return {
+    list() {
+      available ??= fetch(new URL('models', openAIBase), {
+        headers: { authorization: 'Bearer ' + key },
+        signal: AbortSignal.timeout(10_000),
+        redirect: 'error',
+      }).then(async response => {
+        if (!response.ok) throw new Error('OpenAI model list returned HTTP ' + response.status + '.');
+        const { data } = await response.json();
+        if (!Array.isArray(data)) throw new Error('OpenAI returned an invalid model list.');
+        return [...new Set(data.map(model => model.id).filter(id =>
+          typeof id === 'string' && generalText.test(id) && !specialized.test(id)))].sort((a, b) =>
+          b.localeCompare(a, 'en', { numeric: true }));
+      }).catch(error => {
+        available = null;
+        throw error;
+      });
+      return available;
+    },
+    async select(name) {
+      if (typeof name !== 'string' || !(await this.list()).includes(name)) {
+        throw new Error('Choose an OpenAI model from the available models.');
+      }
+      return { name, key, url: new URL('responses', openAIBase), api: 'responses' };
+    },
+  };
+}
+
+export async function selectController(selection, configured, openAI) {
+  switch (selection?.provider) {
+    case undefined:
+      return configured;
+    case 'builtin':
+      return null;
+    case 'configured':
+      if (!configured) throw new Error('Configure a model server in the launcher first.');
+      return configured;
+    case 'openai':
+      if (!openAI) throw new Error('Set MC_SIM_OPENAI_API_KEY in the launcher to use OpenAI models.');
+      return openAI.select(selection.model);
+    default:
+      throw new Error('Choose a valid agent controller.');
+  }
+}
+
 export function modelFromEnvironment(env = process.env) {
   const name = env.MC_SIM_MODEL?.trim();
   const base = env.MC_SIM_MODEL_URL?.trim();
@@ -32,19 +85,28 @@ export function decisionMessages(instructions, observation) {
 }
 
 export async function modelDecision(model, instructions, observation, signal) {
+  const messages = decisionMessages(instructions, observation);
+  const responses = model.api === 'responses';
+  const body = responses ? {
+    model: model.name, input: messages, store: false, max_output_tokens: 2048,
+    text: { format: { type: 'json_object' } },
+  } : { model: model.name, messages };
   const response = await fetch(model.url, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       ...(model.key ? { authorization: 'Bearer ' + model.key } : {}),
     },
-    body: JSON.stringify({ model: model.name, messages: decisionMessages(instructions, observation) }),
-    signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+    body: JSON.stringify(body),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(responses ? 30_000 : 15_000)]),
     redirect: 'error',
   });
   if (!response.ok) throw new Error('Model returned HTTP ' + response.status + '.');
   const data = await response.json();
-  const content = data.choices?.[0]?.message?.content;
+  const content = responses
+    ? data.output?.filter(item => item.type === 'message').flatMap(item => item.content)
+      .filter(part => part?.type === 'output_text').map(part => part.text).join('')
+    : data.choices?.[0]?.message?.content;
   if (typeof content !== 'string' || content.length > 6000) throw new Error('Model returned no action.');
   const action = JSON.parse(content.trim().replace(/^```(?:json)?\s*|\s*```$/g, ''));
   if (!action || typeof action !== 'object' || Array.isArray(action) || typeof action.action !== 'string') {
