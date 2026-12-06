@@ -377,13 +377,22 @@ function renderCameras(run) {
       tools.append(meta, inventoryButton);
       const label = element('div', 'sim-camera-label');
       label.append(identity, tools);
-      const plan = element('p', 'sim-camera-strategy');
+      const plan = element('div', 'sim-camera-plan');
+      const objective = element('span');
+      const goal = element('p', 'sim-camera-objective');
+      goal.append(element('strong', '', 'Goal'), ' ', objective);
       const summary = element('span');
-      plan.append(element('strong', '', 'Strategy'), ' ', summary);
+      const strategy = element('p');
+      strategy.append(element('strong', '', 'Strategy'), ' ', summary);
+      const reason = element('span');
+      const replan = element('p', 'sim-muted');
+      replan.append(element('strong', '', 'Last replan'), ' ', reason);
+      plan.append(goal, strategy, replan);
       const detail = element('p', 'sim-camera-detail sim-muted');
       node.append(view, label, plan, detail, inventory);
       grid.append(node);
-      tile = { node, view, meta, summary, detail, name, inventory, inventoryButton, inventoryKey: null, source: null };
+      tile = { node, view, meta, objective, strategy, summary, replan, reason, detail, name,
+        inventory, inventoryButton, inventoryKey: null, source: null };
       tiles.set(agent.id, tile);
     }
     tile.node.hidden = Boolean(cameraFocus && cameraFocus !== agent.id);
@@ -402,7 +411,11 @@ function renderCameras(run) {
     } else if (!source) setText(tile.view.firstChild, placeholder);
     const health = agent.health === undefined ? '' : Math.ceil(agent.health) + ' HP';
     setText(tile.meta, [readableDimension(agent.dimension), health].filter(Boolean).join(' · '));
-    setText(tile.summary, agent.strategy || 'Waiting for a strategy…');
+    setText(tile.objective, agent.objective || agent.strategy || 'Waiting for a plan…');
+    tile.strategy.hidden = !agent.strategy || !agent.objective || agent.strategy === agent.objective;
+    setText(tile.summary, agent.strategy || '');
+    tile.replan.hidden = !agent.replanReason;
+    setText(tile.reason, agent.replanReason || '');
     setText(tile.detail, [agent.action, agent.detail].filter(Boolean).join(' · '));
     renderInventory(tile, agent);
   }

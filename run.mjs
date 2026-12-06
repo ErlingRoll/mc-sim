@@ -49,6 +49,7 @@ export class Run {
     this.teams = config.teams.map(team => ({ ...team, progress: {} }));
     this.agents = this.teams.flatMap(team => team.agents.map(agent => ({
       ...agent, team: team.id, teamName: team.name, connected: false, action: 'Connecting', detail: '', strategy: null,
+      objective: null, replanReason: null, achievedGoals: new Set(),
     })));
     this.byUsername = new Map(this.agents.map(agent => [agent.username, agent]));
     this.bots = new Map();
@@ -211,7 +212,9 @@ export class Run {
     if (this.phase !== 'running' || !agent.connected || !bot?.entity) return;
     const team = this.teams.find(item => item.id === agent.team);
     for (const goal of observedGoals(bot)) {
-      if (!this.config.goals.includes(goal) || team.progress[goal]) continue;
+      if (!this.config.goals.includes(goal)) continue;
+      agent.achievedGoals.add(goal);
+      if (team.progress[goal]) continue;
       const hit = { agent: agent.name, elapsedMs: Math.floor(this.clock.elapsed()) };
       team.progress[goal] = hit;
       this.record('goal', { team: team.id, goal, ...hit });
@@ -221,17 +224,19 @@ export class Run {
   agentContext(agent) {
     const team = this.teams.find(item => item.id === agent.team);
     const flags = this.config.chat;
-    const recentChat = history => history.slice(-16).map(({ sender, text }) => ({ sender, text }));
+    const recentChat = (enabled, history, now) => enabled
+      ? history.slice(-16).map(({ sender, text, elapsedMs }) => ({ sender, text, secondsAgo: Math.floor((now - elapsedMs) / 1000) }))
+      : [];
     return {
       phaseSignal: () => this.phase === 'running' ? this.activity.signal : null,
-      pendingGoals: () => this.config.goals.filter(goal => !team.progress[goal]),
+      pendingGoals: () => this.config.goals.filter(goal => !agent.achievedGoals.has(goal)),
       teammates: () => team.agents.filter(item => item.id !== agent.id).map(item => item.name),
       chatChannels: ['team', 'all'].filter(channel => flags[channel]),
       chat: (channel, body) => this.sendChat(agent, channel, body),
-      messages: () => ({
-        team: recentChat(this.teamChat.get(agent.team)),
-        all: recentChat(this.allChat),
-      }),
+      messages: () => {
+        const now = this.clock.elapsed();
+        return { team: recentChat(flags.team, this.teamChat.get(agent.team), now), all: recentChat(flags.all, this.allChat, now) };
+      },
       canAttack: username => this.pvpActive && this.phase === 'running' && this.byUsername.has(username),
       pvp: () => this.pvpState(),
       playerName: username => this.byUsername.get(username)?.name ?? 'Spectator',
@@ -274,10 +279,10 @@ export class Run {
       tickRate: this.tickRate, chat, chatSettings: this.config.chat,
       pvp: this.pvpState(elapsedMs),
       teams: this.teams.map(({ id, name, progress }) => ({ id, name, progress })),
-      agents: this.agents.map(({ id, username, name, team, connected, action, detail, strategy }) => {
+      agents: this.agents.map(({ id, username, name, team, connected, action, detail, strategy, objective, replanReason }) => {
         const bot = this.bots.get(id);
         return {
-          id, username, name, team, action, detail, strategy, connected,
+          id, username, name, team, action, detail, strategy, objective, replanReason, connected,
           dimension: bot?.game?.dimension, health: bot?.health, food: bot?.food,
           view: connected && bot?.entity && ['running', 'paused'].includes(this.phase) ? bot.cameraView : null,
           ...(inventoryFor.has(id) ? { inventory: connected ? agentInventory(bot) : null } : {}),

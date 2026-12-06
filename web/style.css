@@ -145,8 +145,9 @@ body { margin: 0; background: #161917; }
   #minecraft-sim .sim-camera-identity { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; color: var(--team-ink, var(--sim-text)); }
   #minecraft-sim .sim-camera-identity .sim-camera-name { min-height: 32px; max-width: 100%; background: transparent; color: inherit; padding: 4px 7px; text-align: start; }
   #minecraft-sim .sim-camera-team { font-size: 12px; }
-#minecraft-sim .sim-camera-strategy { padding: 0 9px 5px; font-size: 13px; overflow-wrap: anywhere; }
-#minecraft-sim .sim-camera-strategy strong { margin-inline-end: 3px; }
+#minecraft-sim .sim-camera-plan { display: grid; gap: 3px; padding: 0 9px 5px; font-size: 13px; overflow-wrap: anywhere; }
+#minecraft-sim .sim-camera-plan strong { margin-inline-end: 4px; color: var(--sim-text); }
+#minecraft-sim .sim-camera-objective { font-size: 14px; }
 #minecraft-sim .sim-camera-detail { padding: 0 9px 9px; overflow-wrap: anywhere; }
   #minecraft-sim .sim-camera-inventory { display: grid; gap: 12px; padding: 10px 9px; border-top: 1px solid var(--sim-edge); container: inventory / inline-size; }
   #minecraft-sim .sim-inventory-group h3 { margin-bottom: 5px; font-size: 13px; }

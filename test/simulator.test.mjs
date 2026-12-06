@@ -6,6 +6,7 @@ import { ActiveClock, Run, observedGoals } from '../run.mjs';
 import { survivalDecision } from '../strategy.mjs';
 import { createExplorer } from '../exploration.mjs';
 import { OpenAIRate } from '../openai-rate.mjs';
+import { AgentMemory } from '../agent-memory.mjs';
 
 const config = () => structuredClone(defaults);
 
@@ -100,20 +101,58 @@ test('goals come from observed dimension and inventory', () => {
   assert.deepEqual(observedGoals(bot), ['end', 'trident']);
 });
 
+test('the scoreboard combines progress while each agent observes its own completed goals', () => {
+  const run = new Run(readConfig(config()), { port: 25568, stateDir: '.', model: null });
+  run.phase = 'running';
+  const [cedar, ember] = run.agents;
+  const bot = { entity: {}, game: { dimension: 'the_nether' } };
+  cedar.connected = ember.connected = true;
+  run.observe(cedar, bot);
+  assert.deepEqual(run.agentContext(cedar).pendingGoals(), ['trident']);
+  assert.deepEqual(run.agentContext(ember).pendingGoals(), ['nether', 'trident']);
+  assert.equal(run.snapshot().teams[0].progress.nether.agent, 'Cedar');
+  run.observe(ember, bot);
+  assert.deepEqual(run.agentContext(ember).pendingGoals(), ['trident']);
+  assert.equal(run.snapshot().teams[0].progress.nether.agent, 'Cedar');
+});
+
+test('an agent keeps its own landmarks and setbacks and finds unproductive routes', () => {
+  const memory = new AgentMemory();
+  const portal = { name: 'nether_portal', position: [32, 64, 12], dimension: 'overworld' };
+  memory.observe({ dimension: 'overworld', blocks: [portal, { name: 'stone', position: [0, 64, 0] }] });
+  const sample = (x, inventory = '{}') => ({ position: [x, 64, 0], inventory, dimension: 'overworld' });
+  const find = { action: 'find', item: 'obsidian' };
+  assert.equal(memory.record(find, sample(0), sample(0), 'No obsidian within 32 blocks.', true), null);
+  assert.match(memory.record(find, sample(0), sample(0), 'No obsidian within 32 blocks.', true), /Stuck on find obsidian/);
+  const move = { action: 'move' };
+  const loop = [0, 8, 0, 8, 0, 8];
+  const reasons = loop.slice(1).map((x, index) => memory.record(move, sample(loop[index]), sample(x), 'Reached target.', true));
+  assert.deepEqual(reasons.slice(0, -1), [null, null, null, null]);
+  assert.match(reasons.at(-1), /Route loop/);
+  assert.match(memory.record(move, sample(0), sample(4), 'Movement stalled.', false), /Movement stalled/);
+  for (let index = 0; index < 8; index++) {
+    assert.equal(memory.record(move, sample(0, String(index)), sample(8, String(index + 1)), 'Reached target.', true), null);
+  }
+  const recall = memory.snapshot('overworld');
+  assert.deepEqual(recall.landmarks, [portal]);
+  assert.ok(recall.setbacks.some(setback => setback.action === 'find obsidian' && setback.attempts === 2));
+  assert.deepEqual(new AgentMemory().snapshot('overworld'), { landmarks: [], setbacks: [] });
+});
+
 test('private coordination and public bluffing stay in separate chat histories', () => {
   const input = config();
   input.chat.all = true;
   const run = new Run(readConfig(input), { port: 25568, stateDir: '.', model: null });
   run.phase = 'running';
   const [cedar, ember, brook] = run.agents;
-  const privatePlan = { sender: 'Cedar', text: 'Meet at the portal east of spawn.' };
-  const publicBluff = { sender: 'Cedar', text: 'We are heading west.' };
+  const privatePlan = { sender: 'Cedar', text: 'I found a portal east of spawn. Can you bring flint and steel?', secondsAgo: 0 };
+  const publicBluff = { sender: 'Cedar', text: 'We are heading west.', secondsAgo: 0 };
   run.sendChat(cedar, 'team', privatePlan.text);
   run.sendChat(cedar, 'all', publicBluff.text);
   run.sendChat(brook, 'team', 'Look for a village.');
   assert.deepEqual(run.agentContext(ember).messages(), { team: [privatePlan], all: [publicBluff] });
   assert.deepEqual(run.agentContext(brook).messages(), {
-    team: [{ sender: 'Brook', text: 'Look for a village.' }], all: [publicBluff],
+    team: [{ sender: 'Brook', text: 'Look for a village.', secondsAgo: 0 }], all: [publicBluff],
   });
   assert.deepEqual(run.snapshot().chat.map(message => message.channel), ['team', 'all', 'team']);
   for (let message = 0; message < 251; message++) run.sendChat(brook, 'all', 'Public update ' + message);
@@ -122,6 +161,8 @@ test('private coordination and public bluffing stay in separate chat histories',
   assert.equal(run.snapshot().chat.filter(message => message.channel === 'team').length, 2);
   run.config.chat.all = false;
   assert.throws(() => run.sendChat(cedar, 'all', 'hello'), /disabled/);
+  run.config.chat.team = false;
+  assert.deepEqual(run.agentContext(ember).messages(), { team: [], all: [] });
 });
 
 test('blank agent instructions add zero operator guidance', () => {
@@ -131,6 +172,11 @@ test('blank agent instructions add zero operator guidance', () => {
   assert.equal(guided.length, 3);
   assert.match(guided[1].content, /Explore the rivers first/);
   assert.equal(blank.at(-1).content, guided.at(-1).content);
+  const teamPrompt = (chatChannels, teammates) => decisionMessages('', { chatChannels, teammates })[0].content;
+  assert.match(teamPrompt(['team'], ['Ember']), /Pursue useful work independently by default/);
+  assert.match(teamPrompt(['team'], ['Ember']), /Divide work through ordinary team chat/);
+  assert.doesNotMatch(teamPrompt(['all'], ['Ember']), /Divide work through ordinary team chat/);
+  assert.doesNotMatch(teamPrompt(['team'], []), /Divide work through ordinary team chat/);
   assert.equal(modelFromEnvironment({ MC_SIM_MODEL: 'local', MC_SIM_MODEL_URL: 'http://127.0.0.1:11434/v1' }).url.pathname, '/v1/chat/completions');
 });
 
@@ -147,12 +193,14 @@ test('OpenAI selection lists supported models and uses the selected model for de
     assert.equal(body.model, 'gpt-6-luna');
     assert.equal(body.store, false);
     assert.equal(body.input.at(-1).content, '{"pendingGoals":["nether"]}');
-    assert.match(body.input[0].content, /Include a "strategy" string/);
+    assert.match(body.input[0].content, /Include an "objective" string/);
     assert.match(body.input[0].content, /Team chat \(messages\.team\) is private/);
     return Response.json({ output: [
       { type: 'reasoning' },
       { type: 'message', content: [{
-        type: 'output_text', text: JSON.stringify({ action: 'explore', strategy: '  Look for a ruined portal.\n  ' }),
+        type: 'output_text', text: JSON.stringify({
+          action: 'explore', objective: '  Find a ruined portal ', strategy: '  Look along the river.\n  ', planChange: ' The forest route was blocked. ',
+        }),
       }] },
     ] });
   });
@@ -161,7 +209,7 @@ test('OpenAI selection lists supported models and uses the selected model for de
   await assert.rejects(selectController({ provider: 'openai', model: 'gpt-image-2.6' }, null, openAI), /available models/);
   const selected = await selectController({ provider: 'openai', model: 'gpt-6-luna' }, null, openAI);
   const decision = await modelDecision(selected, '', { pendingGoals: ['nether'] }, new AbortController().signal);
-  assert.deepEqual(decision, { action: 'explore', strategy: 'Look for a ruined portal.' });
+  assert.deepEqual(decision, { action: 'explore', objective: 'Find a ruined portal', strategy: 'Look along the river.', planChange: 'The forest route was blocked.' });
   assert.deepEqual(requests, ['/v1/models', '/v1/responses']);
 });
 

@@ -21,7 +21,7 @@ Open [the control room](http://127.0.0.1:8770/) in a browser with WebGL. The lau
 - Name the teams and agents. Each agent has its own optional instructions field. Leave it blank to let the agent decide how to pursue its goals. Your browser saves the setup for the next run.
 - **Allow team chat** and **Allow all chat** are independent. Team chat reaches only teammates and all chat reaches all agents, including rivals. The Monitor shows separate **Team chat** and **All chat** feeds, with a team selector in the private feed. Model agents can coordinate privately and may bluff in all chat. Agent chat stays in the simulation, separate from ordinary chat in a spectator's Minecraft client.
 - **Allow PvP** is off by default. When enabled, a grace period of zero enables PvP as the run starts. A positive grace period blocks direct PvP damage between agents until the active-run countdown reaches zero. Minecraft still applies environmental damage.
-- **Monitor** shows first-person cameras in up to two columns, with each agent's name, team, activity, and health. Each tile shows the agent's latest strategy summary alongside its current action. Each camera streams terrain to a radius of five Minecraft chunks as the game server loads it. The viewer smooths movement and turns and pauses drawing when a camera is offscreen. Select an agent name to focus its camera. Use **All cameras** to return to the grid. **Full screen** enlarges the camera panel when the browser supports it.
+- **Monitor** shows first-person cameras in up to two columns, with each agent's name, team, activity, and health. Each tile shows its current **Goal**, **Strategy**, and **Last replan** reason. Each camera streams terrain to a radius of five Minecraft chunks as the game server loads it. The viewer smooths movement and turns and pauses drawing when a camera is offscreen. Select an agent name to focus its camera. Use **All cameras** to return to the grid. **Full screen** enlarges the camera panel when the browser supports it.
 - Select **Inventory** on an agent's camera tile to inspect its live backpack, hotbar, and equipment. The highlighted hotbar slot is the one the agent has selected. You can open inventories for multiple agents at once.
 - **Pause** suspends agent actions and freezes Minecraft world ticks. It holds the grace countdown. **Resume** continues the same world. **Stop** saves the run and shuts down its server. **Restart** boots a fresh world with the same seed and setup, from the beginning of the grace period. Adjust the target tick rate live from 1 to 100 ticks per second. The actual rate depends on the machine.
 
@@ -34,6 +34,10 @@ With a blank instructions field and no model selected, agents use a built-in sur
 At each decision, agents see whether PvP is off for the run, active, or still in grace, with seconds remaining. Model-driven agents can plan around that countdown. The built-in policy can prepare a weapon when a rival is nearby and grace is about to end.
 
 Model-driven agents can execute up to four ordered steps from one request. The simulator takes a fresh observation when the request can be sent and runs the returned steps in Minecraft. A failed step, respawn, dimension change, or change in PvP status ends the plan early so the agent can reassess. Agents request a new plan as soon as they finish or abandon the current one. The simulator applies no request count or timer between successful calls.
+
+Each model-driven agent carries private memory of its current objective, observed landmarks, and setbacks through the run, including across deaths and pauses. A restart starts fresh memory. Repeated failed attempts, movement stalls, route loops, or damage can interrupt a plan. The next request includes the reason and relevant observations so the agent can try another approach.
+
+Agents pursue useful tasks independently. With **Allow team chat** enabled, models can volunteer for a task, share a discovery, or request help through ordinary team chat when coordination is worthwhile. Those messages appear in the Monitor. Agents learn about teammates through delivered chat and observed play. The spectator scoreboard tallies team goal flags separately from the goals each agent has completed itself.
 
 ### Select an OpenAI model
 
@@ -71,4 +75,4 @@ npm.cmd test
 npm.cmd run test:e2e
 ```
 
-The second command needs the verified Minecraft installation above. It uses a disposable world and a loopback model fixture on port `25579` by default. It checks Minecraft-enforced grace, pausing, real health changes, agent chat permissions, and goal reporting from the actual game state. Set `MC_SIM_TEST_PORT` to use a different game port.
+The second command needs the verified Minecraft installation above. It uses a disposable world and a loopback model fixture on port `25579` by default. It checks Minecraft-enforced grace, pausing, real health changes, private teamwork through chat, replanning when movement stalls, and goal reporting from the actual game state. Set `MC_SIM_TEST_PORT` to use a different game port.

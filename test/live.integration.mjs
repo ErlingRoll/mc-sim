@@ -26,7 +26,12 @@ test('vanilla server enforces grace and reports actual chat, plans, health and g
   const firstPlanResults = new Map();
   const strategies = { Cedar: 'Search the riverbanks for supplies.', Brook: 'Collect wood for shelter.' };
   const revisedStrategy = 'Work toward the portal after grace.';
+  const revisedObjective = 'Reach the portal';
   const publicBluff = 'We are heading west.';
+  const requestHelp = 'I will check the portal. Can someone scout the river?';
+  const claimWork = 'I will scout the river.';
+  let attemptedStall = false;
+  let stuckPlan;
   const fixture = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
@@ -40,18 +45,32 @@ test('vanilla server enforces grace and reports actual chat, plans, health and g
       : {
         steps: [
           { action: 'chat', channel: 'team', text: 'Fixture message from ' + state.name },
-          { action: 'chat', channel: 'team', text: 'Second step from ' + state.name },
+          { action: 'chat', channel: 'team', text: state.name === 'Cedar' ? requestHelp : 'Second step from ' + state.name },
         ],
         strategy: strategies[state.name],
       };
+    if (state.name === 'Ember') {
+      const teamChat = state.messages.team;
+      action = teamChat.some(message => message.text === requestHelp) && !teamChat.some(message => message.text === claimWork)
+        ? { steps: [{ action: 'chat', channel: 'team', text: claimWork }, { action: 'wait' }], objective: 'Scout the river' }
+        : { action: 'wait' };
+    }
     if (state.name === 'Cedar' && state.pvp.status === 'active') {
       action.strategy = revisedStrategy;
+      action.objective = revisedObjective;
       if (!state.messages.all.some(message => message.sender === 'Cedar')) {
-        action = { strategy: revisedStrategy, steps: [
+        action = { strategy: revisedStrategy, objective: revisedObjective, steps: [
           { action: 'chat', channel: 'all', text: publicBluff },
           { action: 'find', item: 'fixture-unknown-block' },
           { action: 'chat', channel: 'all', text: 'Skipped after the failed step.' },
         ] };
+      } else if (!attemptedStall && state.previous.some(step => step.action === 'find' && !step.success)) {
+        attemptedStall = true;
+        const move = { action: 'move', x: state.position[0], z: state.position[2] };
+        action.steps = [move, move, { action: 'chat', channel: 'all', text: 'Skipped after getting stuck.' }];
+      }
+      if (state.replanReason?.startsWith('Stuck on move')) {
+        stuckPlan = { state, camera: run.snapshot().agents[0] };
       }
     }
     response.setHeader('content-type', 'application/json');
@@ -61,7 +80,7 @@ test('vanilla server enforces grace and reports actual chat, plans, health and g
   await once(fixture, 'listening');
   t.after(() => new Promise(resolve => fixture.close(resolve)));
   const input = structuredClone(defaults);
-  input.teams[0].agents = [{ name: 'Cedar', instructions: 'Wait near spawn.' }];
+  input.teams[0].agents = [{ name: 'Cedar', instructions: 'Wait near spawn.' }, { name: 'Ember', instructions: '' }];
   input.teams[1].agents = [{ name: 'Brook', instructions: '' }];
   input.world = { mode: 'seeded', seed: '6040928' };
   input.pvp = { enabled: true, graceSeconds: 8 };
@@ -77,21 +96,22 @@ test('vanilla server enforces grace and reports actual chat, plans, health and g
   await run.start();
   assert.equal(run.phase, 'running', run.error);
   assert.equal(run.snapshot().pvp.status, 'grace');
-  const [cedar, brook] = [...run.bots.values()];
+  const cedar = run.bots.get('agent-1');
+  const brook = run.bots.get('agent-3');
   await run.minecraft.batch([
     'gamerule doMobSpawning false',
     'execute at SimAgent1 run fill ~-3 180 ~-3 ~3 180 ~3 minecraft:stone',
     'execute at SimAgent1 run tp SimAgent1 ~ 181 ~',
-    'execute at SimAgent1 run tp SimAgent2 ~1 ~ ~',
+    'execute at SimAgent1 run tp SimAgent3 ~1 ~ ~',
   ]);
-  const hit = () => cedar.attack(cedar.players.SimAgent2.entity);
-  await until(() => cedar.players.SimAgent2?.entity?.position.y === 181 && cedar.entity.position.y === 181, 'agents close together');
+  const hit = () => cedar.attack(cedar.players.SimAgent3.entity);
+  await until(() => cedar.players.SimAgent3?.entity?.position.y === 181 && cedar.entity.position.y === 181, 'agents close together');
   hit();
   const before = brook.health;
   await delay(350);
   assert.equal(brook.health, before, 'PvP damage while grace is active');
 
-  await run.minecraft.batch(['execute at SimAgent2 run tp SimAgent2 ~ ~8 ~']);
+  await run.minecraft.batch(['execute at SimAgent3 run tp SimAgent3 ~ ~8 ~']);
   await run.exclusive(() => run.pause());
   const paused = run.snapshot();
   await delay(4500);
@@ -111,20 +131,32 @@ test('vanilla server enforces grace and reports actual chat, plans, health and g
   await until(() => observed.get('Cedar')?.state.strategy === revisedStrategy, 'Cedar remembers the revised strategy');
   assert.equal(observed.get('Brook').state.strategy, strategies.Brook);
   assert.deepEqual(Object.fromEntries(run.snapshot().agents.map(agent => [agent.name, agent.strategy])), {
-    Cedar: revisedStrategy, Brook: strategies.Brook,
+    Cedar: revisedStrategy, Ember: null, Brook: strategies.Brook,
   });
   hit();
   await until(() => brook.health < before, 'PvP damage after grace');
   await until(() => ['Cedar', 'Brook'].every(name => observed.get(name)?.state.messages.all.length), 'models receive public chat');
+  await until(() => observed.get('Cedar')?.state.messages.team.some(message => message.text === claimWork), 'Cedar sees Ember claim the work in chat');
+  assert.equal(run.snapshot().agents.find(agent => agent.name === 'Ember').objective, 'Scout the river');
   for (const name of ['Cedar', 'Brook']) {
     assert.deepEqual(firstPlanResults.get(name).map(step => [step.action, step.success]), [['chat', true], ['chat', true]]);
-    assert.deepEqual(observed.get(name).state.messages, {
-      team: [{ sender: name, text: 'Fixture message from ' + name }, { sender: name, text: 'Second step from ' + name }],
+    const messages = Object.fromEntries(Object.entries(observed.get(name).state.messages)
+      .map(([channel, items]) => [channel, items.map(({ sender, text }) => ({ sender, text }))]));
+    const team = name === 'Cedar' ? [
+      { sender: 'Cedar', text: 'Fixture message from Cedar' }, { sender: 'Cedar', text: requestHelp }, { sender: 'Ember', text: claimWork },
+    ] : [{ sender: 'Brook', text: 'Fixture message from Brook' }, { sender: 'Brook', text: 'Second step from Brook' }];
+    assert.deepEqual(messages, {
+      team,
       all: [{ sender: 'Cedar', text: publicBluff }],
     });
   }
-  await until(() => observed.get('Cedar')?.state.previous.some(step => step.action === 'find' && !step.success), 'Cedar sees a failed step');
-  assert.deepEqual(run.snapshot().chat.map(message => message.channel), ['team', 'team', 'team', 'team', 'all']);
+  await until(() => stuckPlan, 'Cedar replans when repeated moves make no progress');
+  assert.equal(stuckPlan.state.objective, revisedObjective);
+  assert.equal(stuckPlan.camera.objective, revisedObjective);
+  assert.equal(stuckPlan.camera.replanReason, stuckPlan.state.replanReason);
+  assert.ok(stuckPlan.state.memory.setbacks.some(setback => setback.action.startsWith('move') && setback.attempts === 2));
+  assert.ok(stuckPlan.state.memory.setbacks.some(setback => setback.action === 'find fixture-unknown-block'));
+  assert.deepEqual(run.snapshot().chat.filter(message => message.channel === 'all').map(message => message.text), [publicBluff]);
   assert.match(observed.get('Cedar').messages[1].content, /Wait near spawn/);
   assert.equal(observed.get('Brook').messages.length, 2);
 

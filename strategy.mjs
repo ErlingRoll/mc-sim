@@ -29,7 +29,7 @@ export function survivalDecision(bot, observation, recent, attempt) {
       channel: chatChannels.includes('team') ? 'team' : 'all',
       text: pendingGoals.length ? 'I’m working toward ' + pendingGoals.map(goal => ({
         nether: 'the Nether', end: 'the End', trident: 'a trident',
-      })[goal]).join(', ') + '.' : 'Our selected goals are complete.',
+      })[goal]).join(', ') + '.' : 'I completed the selected goals.',
     });
   }
   if (food < 16 && Object.keys(items).some(name => bot.registry.foodsByName[name] && !['rotten_flesh', 'spider_eye', 'pufferfish', 'poisonous_potato'].includes(name))) {
