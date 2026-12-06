@@ -121,13 +121,14 @@ body { margin: 0; background: #161917; }
 #minecraft-sim .sim-link { color: var(--sim-accent); display: inline-flex; align-items: center; min-height: 44px; padding-inline: 7px; }
 #minecraft-sim .sim-achieved { color: var(--sim-green); }
   #minecraft-sim :is(.sim-camera-panel, .sim-monitor-details) { margin-top: var(--sim-gap); }
-  #minecraft-sim .sim-monitor-details { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: var(--sim-gap); align-items: start; }
+  #minecraft-sim .sim-monitor-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sim-gap); align-items: start; }
+  #minecraft-sim .sim-goals-summary { grid-column: 1 / -1; }
   #minecraft-sim .sim-chat-head { flex-wrap: wrap; }
-  #minecraft-sim #sim-chat-filter-label { max-width: 100%; }
-  #minecraft-sim #sim-chat-filter { min-height: 44px; max-width: 100%; padding: 5px 8px; border: 1px solid var(--sim-edge); border-radius: 6px; background: var(--sim-page); color: var(--sim-text); }
+  #minecraft-sim .sim-chat-head p { margin-top: 3px; }
+  #minecraft-sim #sim-team-chat-filter-label { max-width: 100%; }
+  #minecraft-sim #sim-team-chat-filter { min-height: 44px; max-width: 100%; padding: 5px 8px; border: 1px solid var(--sim-edge); border-radius: 6px; background: var(--sim-page); color: var(--sim-text); }
   #minecraft-sim .sim-chat-empty { padding: 0 14px 14px; }
-  #minecraft-sim #sim-chat-messages { list-style: none; margin: 0; padding: 0 14px 10px; }
-#minecraft-sim #sim-chat-messages { max-height: 24rem; overflow-y: auto; }
+  #minecraft-sim .sim-chat-messages { list-style: none; margin: 0; padding: 0 14px 10px; max-height: 24rem; overflow-y: auto; }
   #minecraft-sim .sim-chat-message { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; padding: 8px 0; border-top: 1px solid var(--sim-edge); overflow-wrap: anywhere; }
   #minecraft-sim .sim-chat-message time { font-variant-numeric: tabular-nums; }
   #minecraft-sim .sim-chat-message-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }

@@ -100,17 +100,26 @@ test('goals come from observed dimension and inventory', () => {
   assert.deepEqual(observedGoals(bot), ['end', 'trident']);
 });
 
-test('team chat only reaches teammates while the monitor sees both channels', () => {
+test('private coordination and public bluffing stay in separate chat histories', () => {
   const input = config();
   input.chat.all = true;
   const run = new Run(readConfig(input), { port: 25568, stateDir: '.', model: null });
   run.phase = 'running';
   const [cedar, ember, brook] = run.agents;
-  run.sendChat(cedar, 'team', 'I found a portal.');
-  run.sendChat(brook, 'all', 'I found a village.');
-  assert.equal(run.agentContext(ember).messages().length, 2);
-  assert.equal(run.agentContext(brook).messages().length, 1);
-  assert.equal(run.snapshot().chat.length, 2);
+  const privatePlan = { sender: 'Cedar', text: 'Meet at the portal east of spawn.' };
+  const publicBluff = { sender: 'Cedar', text: 'We are heading west.' };
+  run.sendChat(cedar, 'team', privatePlan.text);
+  run.sendChat(cedar, 'all', publicBluff.text);
+  run.sendChat(brook, 'team', 'Look for a village.');
+  assert.deepEqual(run.agentContext(ember).messages(), { team: [privatePlan], all: [publicBluff] });
+  assert.deepEqual(run.agentContext(brook).messages(), {
+    team: [{ sender: 'Brook', text: 'Look for a village.' }], all: [publicBluff],
+  });
+  assert.deepEqual(run.snapshot().chat.map(message => message.channel), ['team', 'all', 'team']);
+  for (let message = 0; message < 251; message++) run.sendChat(brook, 'all', 'Public update ' + message);
+  assert.deepEqual(run.agentContext(ember).messages().team, [privatePlan]);
+  assert.equal(run.snapshot().chat.filter(message => message.channel === 'all').length, 250);
+  assert.equal(run.snapshot().chat.filter(message => message.channel === 'team').length, 2);
   run.config.chat.all = false;
   assert.throws(() => run.sendChat(cedar, 'all', 'hello'), /disabled/);
 });
@@ -139,6 +148,7 @@ test('OpenAI selection lists supported models and uses the selected model for de
     assert.equal(body.store, false);
     assert.equal(body.input.at(-1).content, '{"pendingGoals":["nether"]}');
     assert.match(body.input[0].content, /Include a "strategy" string/);
+    assert.match(body.input[0].content, /Team chat \(messages\.team\) is private/);
     return Response.json({ output: [
       { type: 'reasoning' },
       { type: 'message', content: [{

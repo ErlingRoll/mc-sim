@@ -159,20 +159,31 @@
         <div id="sim-cameras"></div>
       </section>
       <div class="sim-monitor-details">
-        <section class="sim-panel" aria-labelledby="sim-chat-title">
+        <section class="sim-panel" aria-labelledby="sim-team-chat-title">
           <header class="sim-section-head sim-chat-head">
             <div>
-              <h2 id="sim-chat-title">Agent chat</h2>
+              <h2 id="sim-team-chat-title">Team chat</h2>
+              <p class="sim-muted">Only the sender’s team can see these in game.</p>
             </div>
-            <label id="sim-chat-filter-label" class="sim-field" hidden>
-              <span class="sim-sr">Chat channel</span>
-              <select id="sim-chat-filter"></select>
+            <label id="sim-team-chat-filter-label" class="sim-field" hidden>
+              <span class="sim-sr">Filter team chat by team</span>
+              <select id="sim-team-chat-filter"></select>
             </label>
           </header>
-          <p id="sim-chat-empty" class="sim-muted sim-chat-empty">Start a run to view chat.</p>
-          <ol id="sim-chat-messages" aria-label="Chat messages" hidden></ol>
+          <p id="sim-team-chat-empty" class="sim-muted sim-chat-empty">Start a run to view chat.</p>
+          <ol id="sim-team-chat-messages" class="sim-chat-messages" aria-label="Team messages" hidden></ol>
         </section>
-        <section class="sim-panel" aria-labelledby="sim-progress-title">
+        <section class="sim-panel" aria-labelledby="sim-all-chat-title">
+          <header class="sim-section-head sim-chat-head">
+            <div>
+              <h2 id="sim-all-chat-title">All chat</h2>
+              <p class="sim-muted">Every agent can see these in game.</p>
+            </div>
+          </header>
+          <p id="sim-all-chat-empty" class="sim-muted sim-chat-empty">Start a run to view chat.</p>
+          <ol id="sim-all-chat-messages" class="sim-chat-messages" aria-label="Public messages" hidden></ol>
+        </section>
+        <section class="sim-panel sim-goals-summary" aria-labelledby="sim-progress-title">
           <header class="sim-section-head"><h2 id="sim-progress-title">Team goal progress</h2></header>
           <p class="sim-muted sim-no-run" id="sim-no-run">Start a run from Agent setup.</p>
           <div id="sim-progress"></div>

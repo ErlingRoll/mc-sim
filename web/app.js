@@ -8,7 +8,7 @@ const seed = find('seed');
 const grace = find('grace');
 const tick = find('tick');
 const tickButton = find('apply-tick');
-const filter = find('chat-filter');
+const teamChatFilter = find('team-chat-filter');
 const grid = find('cameras');
 const cameraPanel = find('camera-panel');
 const controller = find('controller');
@@ -22,7 +22,7 @@ let monitorOpen = false;
 let cameraFocus = null;
 let lastRunId = null;
 let lastProgress;
-let lastChat;
+const chatVersions = new Map();
 let tickEdited = false;
 let savedSeedMode;
 let openAIModels;
@@ -375,42 +375,45 @@ function renderProgress(run) {
 
 function renderChat(run) {
   const reference = run?.id ?? null;
-  const settings = run?.chatSettings;
-  const available = Boolean(settings?.team || settings?.all);
-  if (filter.dataset.run !== (reference || '')) {
-    filter.dataset.run = reference || '';
-    const choices = [];
-    if (settings?.team) choices.push(...run.teams.map(team => new Option(team.name + ' team', team.id)));
-    if (settings?.all) choices.push(new Option('All chat', 'all'));
-    filter.replaceChildren(new Option('All messages', ''), ...choices);
-    find('chat-filter-label').hidden = choices.length < 2;
+  const teams = new Map(run?.teams.map(team => [team.id, team.name]));
+  if (teamChatFilter.dataset.run !== (reference ?? '')) {
+    teamChatFilter.dataset.run = reference ?? '';
+    teamChatFilter.replaceChildren(new Option('All teams', ''),
+      ...Array.from(teams, ([id, name]) => new Option(name, id)));
+    find('team-chat-filter-label').hidden = !run?.chatSettings.team || teams.size < 2;
   }
-  const key = [reference, filter.value, run?.chat.length, run?.chat.at(-1)?.id].join('/');
-  if (lastChat === key) return;
-  lastChat = key;
-  const messages = (run?.chat ?? []).filter(message => !filter.value ||
-    (filter.value === 'all' ? message.channel === 'all' : message.channel === 'team' && message.team === filter.value));
-  const list = find('chat-messages');
-  const empty = find('chat-empty');
-  const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight <= 45;
+  renderChatFeed('team', run, teams, teamChatFilter.value);
+  renderChatFeed('all', run, teams);
+}
+
+function renderChatFeed(channel, run, teams, team = '') {
+  const messages = (run?.chat ?? []).filter(message => message.channel === channel && (!team || message.team === team));
+  const available = run?.chatSettings[channel];
+  const feed = [run?.id, team].join('/');
+  const key = [feed, available, messages.length, messages.at(-1)?.id].join('/');
+  if (chatVersions.get(channel) === key) return;
+  chatVersions.set(channel, key);
+  const list = find(channel + '-chat-messages');
+  const empty = find(channel + '-chat-empty');
+  const scrollTop = list.scrollTop;
+  const showLatest = list.dataset.feed !== feed || list.scrollHeight - scrollTop - list.clientHeight <= 45;
+  list.dataset.feed = feed;
   empty.hidden = Boolean(messages.length);
   list.hidden = !messages.length;
-  setText(empty, !run ? 'Start a run to view chat.' : !available ? 'Chat is off for this run.' : 'No messages in this view yet.');
+  setText(empty, !run ? 'Start a run to view chat.' : !available ? 'This channel is off for this run.' : 'No messages yet.');
   list.replaceChildren();
-  const teams = new Map(run?.teams.map(team => [team.id, team.name]));
   for (const message of messages) {
     const row = element('li', 'sim-chat-message');
     const time = element('time', 'sim-muted', duration(message.elapsedMs));
     time.dateTime = 'PT' + Math.floor(message.elapsedMs / 1000) + 'S';
     const header = element('div', 'sim-chat-message-header');
-    header.append(element('strong', '', message.sender), element('span', 'sim-muted',
-      message.channel === 'all' ? 'All chat' : teams.get(message.team) + ' team'));
+    header.append(element('strong', '', message.sender), element('span', 'sim-muted', teams.get(message.team)));
     const body = element('div');
     body.append(header, element('p', '', message.text));
     row.append(time, body);
     list.append(row);
   }
-  if (nearBottom) list.scrollTop = list.scrollHeight;
+  list.scrollTop = showLatest ? list.scrollHeight : scrollTop;
 }
 
 function render() {
@@ -515,7 +518,7 @@ tick.addEventListener('keydown', event => { if (event.key === 'Enter') tickButto
 tickButton.addEventListener('click', () => {
   if (tick.reportValidity() && tick.value !== '') control('tick', { rate: tick.valueAsNumber });
 });
-filter.addEventListener('change', () => renderChat(state.run));
+teamChatFilter.addEventListener('change', () => renderChat(state.run));
 find('show-all').addEventListener('click', () => {
   const previous = cameraFocus;
   cameraFocus = null;

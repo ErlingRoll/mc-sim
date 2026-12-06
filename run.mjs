@@ -57,7 +57,8 @@ export class Run {
     this.clock = new ActiveClock();
     this.lifetime = new AbortController();
     this.activity = null;
-    this.chat = [];
+    this.teamChat = new Map(this.teams.map(team => [team.id, []]));
+    this.allChat = [];
     this.nextMessage = 1;
     this.tickRate = config.tickRate;
     this.pvpActive = false;
@@ -220,14 +221,17 @@ export class Run {
   agentContext(agent) {
     const team = this.teams.find(item => item.id === agent.team);
     const flags = this.config.chat;
+    const recentChat = history => history.slice(-16).map(({ sender, text }) => ({ sender, text }));
     return {
       phaseSignal: () => this.phase === 'running' ? this.activity.signal : null,
       pendingGoals: () => this.config.goals.filter(goal => !team.progress[goal]),
       teammates: () => team.agents.filter(item => item.id !== agent.id).map(item => item.name),
       chatChannels: ['team', 'all'].filter(channel => flags[channel]),
       chat: (channel, body) => this.sendChat(agent, channel, body),
-      messages: () => this.chat.filter(message => message.channel === 'all' || message.team === agent.team).slice(-16)
-        .map(({ channel, sender, text }) => ({ channel, sender, text })),
+      messages: () => ({
+        team: recentChat(this.teamChat.get(agent.team)),
+        all: recentChat(this.allChat),
+      }),
       canAttack: username => this.pvpActive && this.phase === 'running' && this.byUsername.has(username),
       pvp: () => this.pvpState(),
       playerName: username => this.byUsername.get(username)?.name ?? 'Spectator',
@@ -244,8 +248,9 @@ export class Run {
       id: this.nextMessage++, channel, team: agent.team, sender: agent.name, text,
       elapsedMs: Math.floor(this.clock.elapsed()),
     };
-    this.chat.push(message);
-    if (this.chat.length > 250) this.chat.shift();
+    const history = channel === 'team' ? this.teamChat.get(agent.team) : this.allChat;
+    history.push(message);
+    if (history.length > 250) history.shift();
     this.record('chat', message);
   }
 
@@ -262,10 +267,11 @@ export class Run {
 
   snapshot() {
     const elapsedMs = Math.floor(this.clock.elapsed());
+    const chat = [this.allChat, ...this.teamChat.values()].flat().sort((a, b) => a.id - b.id);
     return {
       id: this.id, phase: this.phase, error: this.error, logError: this.logError, model: this.model?.name ?? null,
       seed: this.config.world.resolvedSeed, goals: this.config.goals, elapsedMs,
-      tickRate: this.tickRate, chat: this.chat, chatSettings: this.config.chat,
+      tickRate: this.tickRate, chat, chatSettings: this.config.chat,
       pvp: this.pvpState(elapsedMs),
       teams: this.teams.map(({ id, name, progress }) => ({ id, name, progress })),
       agents: this.agents.map(({ id, username, name, team, connected, action, detail, strategy }) => {

@@ -25,6 +25,7 @@ test('vanilla server enforces grace and reports actual chat, plans, health and g
   const initialPvP = new Map();
   const strategies = { Cedar: 'Search the riverbanks for supplies.', Brook: 'Collect wood for shelter.' };
   const revisedStrategy = 'Work toward the portal after grace.';
+  const publicBluff = 'We are heading west.';
   const fixture = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
@@ -35,7 +36,12 @@ test('vanilla server enforces grace and reports actual chat, plans, health and g
     const action = state.previous.length || !state.chatChannels.includes('team')
       ? { action: 'wait' }
       : { action: 'chat', channel: 'team', text: 'Fixture message from ' + state.name, strategy: strategies[state.name] };
-    if (state.name === 'Cedar' && state.pvp.status === 'active') action.strategy = revisedStrategy;
+    if (state.name === 'Cedar' && state.pvp.status === 'active') {
+      action.strategy = revisedStrategy;
+      if (!state.messages.all.some(message => message.sender === 'Cedar')) {
+        Object.assign(action, { action: 'chat', channel: 'all', text: publicBluff });
+      }
+    }
     response.setHeader('content-type', 'application/json');
     response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(action) } }] }));
   });
@@ -47,6 +53,7 @@ test('vanilla server enforces grace and reports actual chat, plans, health and g
   input.teams[1].agents = [{ name: 'Brook', instructions: '' }];
   input.world = { mode: 'seeded', seed: '6040928' };
   input.pvp = { enabled: true, graceSeconds: 8 };
+  input.chat.all = true;
   input.goals = ['nether', 'end', 'trident'];
   const port = Number(process.env.MC_SIM_TEST_PORT || '25579');
   const dir = await mkdtemp(join(tmpdir(), 'mc-sim-test-'));
@@ -96,8 +103,14 @@ test('vanilla server enforces grace and reports actual chat, plans, health and g
   });
   hit();
   await until(() => brook.health < before, 'PvP damage after grace');
-  await until(() => run.snapshot().chat.length === 2 && observed.get('Cedar')?.state.messages.length, 'model chat');
-  assert.equal(observed.get('Cedar').state.messages.some(message => message.sender === 'Brook'), false);
+  await until(() => ['Cedar', 'Brook'].every(name => observed.get(name)?.state.messages.all.length), 'models receive public chat');
+  for (const name of ['Cedar', 'Brook']) {
+    assert.deepEqual(observed.get(name).state.messages, {
+      team: [{ sender: name, text: 'Fixture message from ' + name }],
+      all: [{ sender: 'Cedar', text: publicBluff }],
+    });
+  }
+  assert.deepEqual(run.snapshot().chat.map(message => message.channel), ['team', 'team', 'all']);
   assert.match(observed.get('Cedar').messages[1].content, /Wait near spawn/);
   assert.equal(observed.get('Brook').messages.length, 2);
 
