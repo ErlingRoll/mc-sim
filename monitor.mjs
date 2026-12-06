@@ -16,6 +16,7 @@ const host = '127.0.0.1';
 const staticFiles = new Map(await Promise.all([
   ['/', 'index.html', 'text/html'],
   ['/style.css', 'style.css', 'text/css'],
+  ['/team-colors.css', 'team-colors.css', 'text/css'],
   ['/app.js', 'app.js', 'text/javascript'],
   ['/camera.css', 'camera.css', 'text/css'],
 ].map(async ([path, file, type]) => [path, {

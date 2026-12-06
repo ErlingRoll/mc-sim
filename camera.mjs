@@ -92,7 +92,8 @@ export function createCameras(origin, currentRun) {
 
   function lookup(path) {
     const run = currentRun();
-    return run && path && run.id === path[1] ? run.camera(path[2], Number(path[3])) : null;
+    const bot = run && path && run.id === path[1] ? run.camera(path[2], Number(path[3])) : null;
+    return bot ? { bot, run } : null;
   }
 
   function crossOrigin(request) {
@@ -101,11 +102,18 @@ export function createCameras(origin, currentRun) {
   }
 
   io.on('connection', socket => {
-    const bot = lookup(cameraRoute.exec(new URL(socket.request.url, origin).pathname));
-    if (!bot) return socket.disconnect(true);
+    const camera = lookup(cameraRoute.exec(new URL(socket.request.url, origin).pathname));
+    if (!camera) return socket.disconnect(true);
+    const { bot, run } = camera;
 
-    const send = (event, ...data) => {
-      if (socket.connected) socket.emit(event, ...data);
+    const send = (event, data) => {
+      if (!socket.connected) return;
+      const agent = event === 'entity' && data.username ? run.byUsername.get(data.username) : null;
+      if (agent) {
+        const teamIndex = run.teams.findIndex(team => team.id === agent.team);
+        data = { ...data, displayName: agent.name, teamIndex };
+      }
+      socket.emit(event, data);
     };
     const view = new CameraWorld(bot.world, cameraChunkRadius + 1, bot.entity.position, { emit: send, on() {} });
     const move = () => {

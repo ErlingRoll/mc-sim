@@ -11,6 +11,27 @@ const TWEEN = require('@tweenjs/tween.js');
 
 const notice = document.getElementById('camera-error');
 
+function makeNameplate(name, color, height) {
+  const canvas = document.createElement('canvas');
+  const context = canvas.getContext('2d');
+  const font = '600 36px sans-serif';
+  context.font = font;
+  canvas.width = Math.ceil(context.measureText(name).width) + 24;
+  canvas.height = 52;
+  context.fillStyle = 'rgba(21, 25, 23, 0.9)';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.font = font;
+  context.textBaseline = 'middle';
+  context.fillStyle = color;
+  context.fillText(name, 12, canvas.height / 2);
+
+  const material = new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), depthWrite: false });
+  const sprite = new THREE.Sprite(material);
+  sprite.scale.set(0.32 * canvas.width / canvas.height, 0.32, 1);
+  sprite.position.y = height + 0.55;
+  return sprite;
+}
+
 function startCamera() {
   const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
@@ -26,6 +47,16 @@ function startCamera() {
   camera.rotation.order = 'ZYX';
   const world = new WorldRenderer(scene, 1);
   const entities = new Entities(scene);
+  const nameplates = new Map();
+  const teamStyle = getComputedStyle(document.documentElement);
+  const removeNameplate = id => {
+    const sprite = nameplates.get(id);
+    if (!sprite) return;
+    sprite.parent.remove(sprite);
+    sprite.material.map.dispose();
+    sprite.material.dispose();
+    nameplates.delete(id);
+  };
   const socket = io({
     path: location.pathname + 'socket.io',
     transports: ['websocket', 'polling'], tryAllTransports: true,
@@ -61,13 +92,24 @@ function startCamera() {
       world.removeColumn(x, z);
     }
     world.setVersion(version);
+    for (const id of nameplates.keys()) removeNameplate(id);
     entities.clear();
     target = undefined;
   });
   socket.on('loadChunk', ({ x, z, chunk }) => world.addColumn(x, z, chunk));
   socket.on('unloadChunk', ({ x, z }) => world.removeColumn(x, z));
   socket.on('blockUpdate', ({ pos, stateId }) => world.setBlockStateId(new Vec3(pos.x, pos.y, pos.z), stateId));
-  socket.on('entity', entity => entities.update(entity));
+  socket.on('entity', ({ username, displayName, teamIndex, ...entity }) => {
+    if (entity.delete) removeNameplate(entity.id);
+    // Omitting the username suppresses Prismarine's default label.
+    entities.update(entity);
+    if (username && !nameplates.has(entity.id)) {
+      const color = teamStyle.getPropertyValue(`--team-${teamIndex}`).trim();
+      const sprite = makeNameplate(displayName ?? username, color || '#f4f5ee', entity.height);
+      entities.entities[entity.id].add(sprite);
+      nameplates.set(entity.id, sprite);
+    }
+  });
   socket.on('pose', ({ x, y, z, yaw, pitch }) => {
     const position = new THREE.Vector3(x, y + 1.6, z);
     if (!target || position.distanceToSquared(camera.position) > 16 * 16) {
@@ -102,6 +144,7 @@ function startCamera() {
     socket.disconnect();
     observer.disconnect();
     viewport.disconnect();
+    for (const id of nameplates.keys()) removeNameplate(id);
     for (const worker of world.workers) worker.terminate();
     renderer.dispose();
   });
