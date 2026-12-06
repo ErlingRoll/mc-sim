@@ -46,7 +46,7 @@ export class Run {
     });
     this.teams = config.teams.map(team => ({ ...team, progress: {} }));
     this.agents = this.teams.flatMap(team => team.agents.map(agent => ({
-      ...agent, team: team.id, teamName: team.name, connected: false, action: 'Connecting', detail: '',
+      ...agent, team: team.id, teamName: team.name, connected: false, action: 'Connecting', detail: '', strategy: null,
     })));
     this.byUsername = new Map(this.agents.map(agent => [agent.username, agent]));
     this.bots = new Map();
@@ -266,10 +266,10 @@ export class Run {
       tickRate: this.tickRate, chat: this.chat, chatSettings: this.config.chat,
       pvp: this.pvpState(elapsedMs),
       teams: this.teams.map(({ id, name, progress }) => ({ id, name, progress })),
-      agents: this.agents.map(({ id, username, name, team, connected, action, detail }) => {
+      agents: this.agents.map(({ id, username, name, team, connected, action, detail, strategy }) => {
         const bot = this.bots.get(id);
         return {
-          id, username, name, team, action, detail, connected,
+          id, username, name, team, action, detail, strategy, connected,
           dimension: bot?.game?.dimension, health: bot?.health, food: bot?.food,
           view: connected && bot?.entity && ['running', 'paused'].includes(this.phase) ? bot.cameraView : null,
         };

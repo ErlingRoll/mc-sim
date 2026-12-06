@@ -120,6 +120,7 @@ async function act(bot, action, context, phaseSignal) {
 
 export async function controlAgent(bot, agent, context, model, stopSignal) {
   const recent = [];
+  let modelStrategy;
   let attempt = 0;
   const actionContext = { ...context, exploreTarget: createExplorer() };
   while (!stopSignal.aborted && agent.connected) {
@@ -129,6 +130,7 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
       continue;
     }
     const state = observation(bot, agent, context, recent);
+    if (modelStrategy) state.strategy = modelStrategy;
     attempt++;
     let action;
     if (model) {
@@ -145,7 +147,13 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
       }
     }
     if (phaseSignal.aborted || state.pvp.status !== context.pvp().status) continue;
-    action ??= survivalDecision(bot, state, recent, attempt);
+    if (action) {
+      modelStrategy = action.strategy ?? modelStrategy;
+      agent.strategy = modelStrategy ?? null;
+    } else {
+      action = survivalDecision(bot, state, recent, attempt);
+      agent.strategy = model ? 'Built-in survival policy while the model is unavailable.' : 'Built-in survival policy.';
+    }
     agent.action = [action.action.replaceAll('_', ' '), action.item].filter(value => typeof value === 'string').join(' ').slice(0, 100);
     if (!agent.detail.startsWith('Model unavailable:') || agent.instructions || !model) agent.detail = '';
     let result;

@@ -143,6 +143,8 @@ body { margin: 0; background: #161917; }
   #minecraft-sim .sim-camera-identity { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; color: var(--team-ink, var(--sim-text)); }
   #minecraft-sim .sim-camera-identity .sim-camera-name { min-height: 32px; max-width: 100%; background: transparent; color: inherit; padding: 4px 7px; text-align: start; }
   #minecraft-sim .sim-camera-team { font-size: 12px; }
+#minecraft-sim .sim-camera-strategy { padding: 0 9px 5px; font-size: 13px; overflow-wrap: anywhere; }
+#minecraft-sim .sim-camera-strategy strong { margin-inline-end: 3px; }
 #minecraft-sim .sim-camera-detail { padding: 0 9px 9px; overflow-wrap: anywhere; }
   #minecraft-sim #sim-progress { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(235px,100%),1fr)); gap: 10px; padding: 0 14px 14px; }
   #minecraft-sim #sim-progress:empty { display: none; }

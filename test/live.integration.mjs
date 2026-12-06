@@ -19,10 +19,12 @@ async function until(predicate, description, timeout = 15_000) {
   assert.fail('Timed out: ' + description);
 }
 
-test('vanilla server enforces grace and reports actual chat, health and goals', { timeout: 240_000 }, async t => {
+test('vanilla server enforces grace and reports actual chat, plans, health and goals', { timeout: 240_000 }, async t => {
   await checkSetup();
   const observed = new Map();
   const initialPvP = new Map();
+  const strategies = { Cedar: 'Search the riverbanks for supplies.', Brook: 'Collect wood for shelter.' };
+  const revisedStrategy = 'Work toward the portal after grace.';
   const fixture = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
@@ -32,7 +34,8 @@ test('vanilla server enforces grace and reports actual chat, health and goals', 
     observed.set(state.name, { state, messages });
     const action = state.previous.length || !state.chatChannels.includes('team')
       ? { action: 'wait' }
-      : { action: 'chat', channel: 'team', text: 'Fixture message from ' + state.name };
+      : { action: 'chat', channel: 'team', text: 'Fixture message from ' + state.name, strategy: strategies[state.name] };
+    if (state.name === 'Cedar' && state.pvp.status === 'active') action.strategy = revisedStrategy;
     response.setHeader('content-type', 'application/json');
     response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(action) } }] }));
   });
@@ -86,6 +89,11 @@ test('vanilla server enforces grace and reports actual chat, health and goals', 
   }
   await until(() => ['Cedar', 'Brook'].every(name => observed.get(name)?.state.pvp.status === 'active'), 'both models see PvP activate');
   assert.equal(observed.get('Cedar').state.pvp.remainingSeconds, 0);
+  await until(() => observed.get('Cedar')?.state.strategy === revisedStrategy, 'Cedar remembers the revised strategy');
+  assert.equal(observed.get('Brook').state.strategy, strategies.Brook);
+  assert.deepEqual(Object.fromEntries(run.snapshot().agents.map(agent => [agent.name, agent.strategy])), {
+    Cedar: revisedStrategy, Brook: strategies.Brook,
+  });
   hit();
   await until(() => brook.health < before, 'PvP damage after grace');
   await until(() => run.snapshot().chat.length === 2 && observed.get('Cedar')?.state.messages.length, 'model chat');

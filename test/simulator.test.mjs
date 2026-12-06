@@ -137,9 +137,12 @@ test('OpenAI selection lists supported models and uses the selected model for de
     assert.equal(body.model, 'gpt-6-luna');
     assert.equal(body.store, false);
     assert.equal(body.input.at(-1).content, '{"pendingGoals":["nether"]}');
+    assert.match(body.input[0].content, /Include a "strategy" string/);
     return Response.json({ output: [
       { type: 'reasoning' },
-      { type: 'message', content: [{ type: 'output_text', text: '{"action":"explore"}' }] },
+      { type: 'message', content: [{
+        type: 'output_text', text: JSON.stringify({ action: 'explore', strategy: '  Look for a ruined portal.\n  ' }),
+      }] },
     ] });
   });
   const openAI = openAIFromEnvironment({ MC_SIM_OPENAI_API_KEY: 'fake-test-key' });
@@ -147,7 +150,7 @@ test('OpenAI selection lists supported models and uses the selected model for de
   await assert.rejects(selectController({ provider: 'openai', model: 'gpt-image-2.6' }, null, openAI), /available models/);
   const selected = await selectController({ provider: 'openai', model: 'gpt-6-luna' }, null, openAI);
   const decision = await modelDecision(selected, '', { pendingGoals: ['nether'] }, new AbortController().signal);
-  assert.deepEqual(decision, { action: 'explore' });
+  assert.deepEqual(decision, { action: 'explore', strategy: 'Look for a ruined portal.' });
   assert.deepEqual(requests, ['/v1/models', '/v1/responses']);
 });
 

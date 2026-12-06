@@ -316,10 +316,13 @@ function renderCameras(run) {
       const meta = element('span', 'sim-muted');
       const label = element('div', 'sim-camera-label');
       label.append(identity, meta);
+      const plan = element('p', 'sim-camera-strategy');
+      const summary = element('span');
+      plan.append(element('strong', '', 'Strategy'), ' ', summary);
       const detail = element('p', 'sim-camera-detail sim-muted');
-      node.append(view, label, detail);
+      node.append(view, label, plan, detail);
       grid.append(node);
-      tile = { node, view, meta, detail, name, source: null };
+      tile = { node, view, meta, summary, detail, name, source: null };
       tiles.set(agent.id, tile);
     }
     tile.node.hidden = Boolean(cameraFocus && cameraFocus !== agent.id);
@@ -338,6 +341,7 @@ function renderCameras(run) {
     } else if (!source) setText(tile.view.firstChild, placeholder);
     const health = agent.health === undefined ? '' : Math.ceil(agent.health) + ' HP';
     setText(tile.meta, [readableDimension(agent.dimension), health].filter(Boolean).join(' · '));
+    setText(tile.summary, agent.strategy || 'Waiting for a strategy…');
     setText(tile.detail, [agent.action, agent.detail].filter(Boolean).join(' · '));
   }
 }
