@@ -1,0 +1,4 @@
+html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #1b2421; }
+canvas { display: block; width: 100%; height: 100%; }
+p { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; padding: 16px; background: #1b2421; color: #f4f5ee; font: 14px system-ui, sans-serif; }
+[hidden] { display: none; }

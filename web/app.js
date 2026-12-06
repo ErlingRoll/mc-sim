@@ -1,0 +1,472 @@
+const find = id => document.getElementById('sim-' + id);
+const [setupTab, monitorTab] = document.querySelectorAll('.sim-nav button');
+const start = find('start');
+const pause = find('pause');
+const stop = find('stop');
+const restart = find('restart');
+const seed = find('seed');
+const grace = find('grace');
+const tick = find('tick');
+const tickButton = find('apply-tick');
+const filter = find('chat-filter');
+const grid = find('cameras');
+const cameraPanel = find('camera-panel');
+const storageKey = 'mc-sim-setup-v1';
+const tiles = new Map();
+let settings;
+let state;
+let busy = null;
+let monitorOpen = false;
+let cameraFocus = null;
+let lastRunId = null;
+let lastProgress;
+let lastChat;
+let tickEdited = false;
+let savedSeedMode;
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function button(label, className, onClick) {
+  const node = element('button', className, label);
+  node.type = 'button';
+  node.addEventListener('click', onClick);
+  return node;
+}
+
+function setText(node, value) {
+  if (node.textContent !== value) node.textContent = value;
+}
+
+function alert(message) {
+  find('notice').hidden = !message;
+  setText(find('notice'), message || '');
+}
+
+function readSettings(defaults) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey));
+    if (saved?.teams?.length && saved.world && saved.pvp && saved.chat && Array.isArray(saved.goals)) return saved;
+  } catch {
+    // Storage can be unavailable in a private browsing session.
+  }
+  return structuredClone(defaults);
+}
+
+function saveSettings() {
+  try { localStorage.setItem(storageKey, JSON.stringify(settings)); } catch {}
+}
+
+function tabs(open) {
+  monitorOpen = open;
+  find('setup').hidden = open;
+  find('monitor').hidden = !open;
+  setupTab.setAttribute('aria-pressed', String(!open));
+  monitorTab.setAttribute('aria-pressed', String(open));
+  find('start').parentElement.hidden = open;
+  setText(find('heading'), open ? 'Monitor' : 'Agent setup');
+  if (open && state) renderCameras(state.run);
+}
+
+function active(run) {
+  return run && ['running', 'paused'].includes(run.phase);
+}
+
+function inProgress(run) {
+  return run && !['stopped', 'failed'].includes(run.phase);
+}
+
+function syncSetup() {
+  if (!settings) return;
+  const seeded = settings.world.mode === 'seeded';
+  seed.disabled = !seeded;
+  find('seed-label').hidden = !seeded;
+  find('random-note').hidden = seeded;
+  if (savedSeedMode !== seeded) {
+    seed.value = settings.world.seed;
+    savedSeedMode = seeded;
+  }
+  grace.disabled = !settings.pvp.enabled;
+  setText(find('goal-count'), settings.goals.length ? settings.goals.length + ' selected' : 'Select at least one');
+  const agents = settings.teams.flatMap(team => team.agents);
+  const needsModel = !state.model && agents.some(agent => agent.instructions.trim());
+  start.disabled = Boolean(busy || state.setupError || inProgress(state.run) || !settings.goals.length ||
+    (seeded && !seed.value.trim()) || (settings.pvp.enabled && (!grace.validity.valid || grace.value === '')) ||
+    !settings.teams.length || settings.teams.some(team => !team.name.trim() || !team.agents.length) ||
+    agents.some(agent => !agent.name.trim()) || needsModel);
+  setText(find('model'), state.model ? 'Model: ' + state.model : needsModel
+    ? 'Set MC_SIM_MODEL and MC_SIM_MODEL_URL in the launcher to use written instructions.'
+    : 'Built-in agent strategy available. Connect a model to use written instructions.');
+}
+
+function bindField(labelText, value, maxLength, onInput, tag = 'input') {
+  const label = element('label', 'sim-field', labelText);
+  const field = element(tag);
+  field.value = value;
+  field.maxLength = maxLength;
+  field.autocomplete = 'off';
+  field.addEventListener('input', () => { onInput(field.value); saveSettings(); syncSetup(); });
+  label.append(field);
+  return { label, field };
+}
+
+function renderTeams() {
+  const agents = settings.teams.flatMap(team => team.agents);
+  const names = agents.map(agent => agent.name);
+  const roster = find('teams');
+  const focus = document.activeElement;
+  const savedFocus = focus?.getAttribute('data-focus');
+  roster.replaceChildren();
+  const update = () => { saveSettings(); renderTeams(); syncSetup(); };
+  const addAgent = team => {
+    let number = names.length + 1;
+    while (names.includes('Agent ' + number)) number++;
+    team.agents.push({ name: 'Agent ' + number, instructions: '' });
+    update();
+  };
+  settings.teams.forEach((team, teamIndex) => {
+    const section = element('section', 'sim-team');
+    section.dataset.team = teamIndex;
+    section.setAttribute('aria-label', (team.name || 'Unnamed') + ' team');
+    const header = element('div', 'sim-team-head');
+    const teamField = bindField('', team.name, state.limits.name, value => {
+      team.name = value;
+      section.setAttribute('aria-label', (value || 'Unnamed') + ' team');
+    });
+    teamField.label.className = 'sim-team-name';
+    teamField.field.setAttribute('aria-label', 'Team ' + (teamIndex + 1) + ' name');
+    const actions = element('div', 'sim-team-actions');
+    const add = button('Add agent', 'sim-quiet', () => addAgent(team));
+    add.dataset.focus = 'add-agent-' + teamIndex;
+    add.disabled = agents.length >= state.limits.agents;
+    const remove = button('Remove team', 'sim-remove', () => {
+      settings.teams.splice(teamIndex, 1);
+      update();
+      find('add-team').focus();
+    });
+    remove.disabled = settings.teams.length <= 1;
+    remove.setAttribute('aria-label', 'Remove team ' + (teamIndex + 1));
+    actions.append(add, remove);
+    header.append(teamField.label, actions);
+    const list = element('div', 'sim-agent-list');
+    team.agents.forEach((agent, agentIndex) => {
+      const card = element('article', 'sim-agent');
+      const top = element('div', 'sim-agent-head');
+      const agentField = bindField('Agent name', agent.name, state.limits.name, value => {
+        agent.name = value;
+        identify();
+      });
+      const instructions = bindField('Instructions · optional', agent.instructions, state.limits.instructions,
+        value => { agent.instructions = value; }, 'textarea');
+      instructions.field.rows = 2;
+      const remove = button('Remove', 'sim-remove', () => {
+        team.agents.splice(agentIndex, 1);
+        update();
+        roster.querySelector('[data-focus="add-agent-' + teamIndex + '"]')?.focus();
+      });
+      const identify = () => {
+        const name = agent.name || 'unnamed agent';
+        instructions.field.setAttribute('aria-label', 'Instructions for ' + name);
+        remove.setAttribute('aria-label', 'Remove ' + name);
+      };
+      identify();
+      top.append(agentField.label, remove);
+      card.append(top, instructions.label);
+      list.append(card);
+    });
+    if (!team.agents.length) list.append(element('p', 'sim-muted sim-no-agents', 'Add at least one agent to this team.'));
+    section.append(header, list);
+    roster.append(section);
+  });
+  find('add-team').disabled = settings.teams.length >= state.limits.teams || agents.length >= state.limits.agents;
+  if (savedFocus) roster.querySelector('[data-focus="' + savedFocus + '"]')?.focus();
+}
+
+function initialize() {
+  settings = readSettings(state.defaults);
+  const goals = find('goals');
+  for (const [value, label] of Object.entries(state.goalFlags)) {
+    const row = element('label');
+    const box = element('input');
+    box.type = 'checkbox';
+    box.value = value;
+    box.checked = settings.goals.includes(value);
+    row.append(box, element('span', '', label));
+    goals.append(row);
+  }
+  for (const radio of document.querySelectorAll('input[name="sim-world"]')) {
+    radio.checked = radio.value === settings.world.mode;
+  }
+  find('allow-team-chat').checked = settings.chat.team;
+  find('allow-all-chat').checked = settings.chat.all;
+  find('allow-pvp').checked = settings.pvp.enabled;
+  grace.max = state.limits.graceSeconds;
+  grace.value = settings.pvp.graceSeconds;
+  tick.min = state.limits.minTickRate;
+  tick.max = state.limits.maxTickRate;
+  renderTeams();
+  if (state.run) tabs(true);
+}
+
+function updateChoices() {
+  if (!settings) return;
+  settings.world.mode = document.querySelector('input[name="sim-world"]:checked').value;
+  settings.world.seed = seed.value;
+  settings.goals = Array.from(find('goals').querySelectorAll('input:checked'), box => box.value);
+  settings.chat = { team: find('allow-team-chat').checked, all: find('allow-all-chat').checked };
+  settings.pvp.enabled = find('allow-pvp').checked;
+  if (grace.validity.valid && grace.value !== '') settings.pvp.graceSeconds = grace.valueAsNumber;
+  saveSettings();
+  syncSetup();
+}
+
+function duration(ms) {
+  const seconds = Math.floor(ms / 1000);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60);
+  const tail = String(seconds % 60).padStart(2, '0');
+  return hours ? hours + ':' + String(minutes % 60).padStart(2, '0') + ':' + tail : minutes + ':' + tail;
+}
+
+function readableDimension(name) {
+  return { overworld: 'Overworld', the_nether: 'Nether', the_end: 'End' }[name] || name || '';
+}
+
+function renderCameras(run) {
+  if (!monitorOpen || !run || ['stopped', 'failed'].includes(run.phase)) {
+    grid.replaceChildren();
+    tiles.clear();
+    cameraPanel.hidden = true;
+    return;
+  }
+  cameraPanel.hidden = false;
+  find('show-all').hidden = !cameraFocus;
+  find('fullscreen').hidden = !document.fullscreenEnabled;
+  grid.classList.toggle('sim-camera-focused', Boolean(cameraFocus));
+  const names = new Map(run.teams.map(team => [team.id, team.name]));
+  for (const agent of run.agents) {
+    let tile = tiles.get(agent.id);
+    if (!tile) {
+      const node = element('article', 'sim-camera');
+      const view = element('div', 'sim-camera-view');
+      const name = button(agent.name, 'sim-camera-name', () => {
+        cameraFocus = agent.id;
+        renderCameras(state.run);
+        find('show-all').focus();
+      });
+      name.setAttribute('aria-label', 'Focus camera for ' + agent.name);
+      const meta = element('span', 'sim-muted');
+      const label = element('div', 'sim-camera-label');
+      label.append(name, meta);
+      const detail = element('p', 'sim-camera-detail sim-muted');
+      node.append(view, label, detail);
+      grid.append(node);
+      tile = { node, view, meta, detail, name, source: null };
+      tiles.set(agent.id, tile);
+    }
+    tile.node.hidden = Boolean(cameraFocus && cameraFocus !== agent.id);
+    tile.name.disabled = cameraFocus === agent.id;
+    const source = agent.view !== null ? '/camera/' + run.id + '/' + agent.id + '/' + agent.view + '/' : null;
+    const placeholder = agent.connected ? 'Preparing camera…' : run.phase === 'starting' ? 'Connecting…' : 'Agent disconnected';
+    if (source !== tile.source || !tile.view.childNodes.length) {
+      tile.view.replaceChildren();
+      tile.source = source;
+      if (source) {
+        const frame = element('iframe');
+        frame.title = 'First-person view from ' + agent.name;
+        frame.src = source;
+        tile.view.append(frame);
+      } else tile.view.append(element('span', 'sim-muted', placeholder));
+    } else if (!source) setText(tile.view.firstChild, placeholder);
+    const health = agent.health === undefined ? '' : Math.ceil(agent.health) + ' HP';
+    setText(tile.meta, [names.get(agent.team), readableDimension(agent.dimension), health].filter(Boolean).join(' · '));
+    setText(tile.detail, [agent.action, agent.detail].filter(Boolean).join(' · '));
+  }
+}
+
+function renderProgress(run) {
+  const key = JSON.stringify(run?.teams ?? null);
+  if (key === lastProgress) return;
+  lastProgress = key;
+  find('no-run').hidden = Boolean(run);
+  const container = find('progress');
+  container.replaceChildren();
+  if (!run) return;
+  for (const team of run.teams) {
+    const box = element('section', 'sim-progress-team');
+    const list = element('ul');
+    for (const goal of run.goals) {
+      const hit = team.progress[goal];
+      const row = element('li');
+      row.append(element('span', '', state.goalFlags[goal]));
+      const status = element('span', hit ? 'sim-achieved' : 'sim-muted', hit ? 'Done' : 'Pending');
+      if (hit) status.title = hit.agent + ' at ' + duration(hit.elapsedMs);
+      row.append(status);
+      list.append(row);
+    }
+    const complete = run.goals.every(goal => team.progress[goal]);
+    box.append(element('h3', '', team.name), list);
+    if (complete) box.append(element('p', 'sim-achieved sim-muted', 'All selected goals complete'));
+    container.append(box);
+  }
+}
+
+function renderChat(run) {
+  const reference = run?.id ?? null;
+  const settings = run?.chatSettings;
+  const available = Boolean(settings?.team || settings?.all);
+  if (filter.dataset.run !== (reference || '')) {
+    filter.dataset.run = reference || '';
+    const choices = [];
+    if (settings?.team) choices.push(...run.teams.map(team => new Option(team.name + ' team', team.id)));
+    if (settings?.all) choices.push(new Option('All chat', 'all'));
+    filter.replaceChildren(new Option('All messages', ''), ...choices);
+    find('chat-filter-label').hidden = choices.length < 2;
+  }
+  const key = [reference, filter.value, run?.chat.length, run?.chat.at(-1)?.id].join('/');
+  if (lastChat === key) return;
+  lastChat = key;
+  const messages = (run?.chat ?? []).filter(message => !filter.value ||
+    (filter.value === 'all' ? message.channel === 'all' : message.channel === 'team' && message.team === filter.value));
+  const list = find('chat-messages');
+  const empty = find('chat-empty');
+  const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight <= 45;
+  empty.hidden = Boolean(messages.length);
+  list.hidden = !messages.length;
+  setText(empty, !run ? 'Start a run to view chat.' : !available ? 'Chat is off for this run.' : 'No messages in this view yet.');
+  list.replaceChildren();
+  const teams = new Map(run?.teams.map(team => [team.id, team.name]));
+  for (const message of messages) {
+    const row = element('li', 'sim-chat-message');
+    const time = element('time', 'sim-muted', duration(message.elapsedMs));
+    time.dateTime = 'PT' + Math.floor(message.elapsedMs / 1000) + 'S';
+    const header = element('div', 'sim-chat-message-header');
+    header.append(element('strong', '', message.sender), element('span', 'sim-muted',
+      message.channel === 'all' ? 'All chat' : teams.get(message.team) + ' team'));
+    const body = element('div');
+    body.append(header, element('p', '', message.text));
+    row.append(time, body);
+    list.append(row);
+  }
+  if (nearBottom) list.scrollTop = list.scrollHeight;
+}
+
+function render() {
+  const run = state.run;
+  if ((run?.id ?? null) !== lastRunId) {
+    lastRunId = run?.id ?? null;
+    cameraFocus = null;
+    tiles.clear();
+    grid.replaceChildren();
+    tickEdited = false;
+    lastProgress = undefined;
+  }
+  setText(find('connection'), state.setupError ? 'Setup required' : 'Java ' + state.version + ' · local');
+  if (state.setupError) alert(state.setupError);
+  else if (run?.error) alert(run.error);
+  const pendingPhase = { start: 'Starting', stop: 'Stopping', restart: 'Restarting' }[busy];
+  setText(find('run-state'), pendingPhase ?? (run ? run.phase[0].toUpperCase() + run.phase.slice(1) : 'Ready'));
+  find('run-state').dataset.state = find('run-state').textContent;
+  setText(find('run-seed'), run?.seed ?? '—');
+  setText(find('elapsed'), duration(run?.elapsedMs ?? 0));
+  setText(find('pvp-state'), !run ? '—' : run.pvp.status === 'active' ? 'On' : run.pvp.status === 'off' ? 'Off'
+    : 'Grace · ' + run.pvp.remainingSeconds + 's');
+  pause.disabled = busy || !active(run);
+  setText(pause, run?.phase === 'paused' ? 'Resume' : 'Pause');
+  stop.disabled = busy || !inProgress(run) || run.phase === 'stopping';
+  restart.disabled = busy || !run || ['starting', 'stopping'].includes(run.phase);
+  find('events').hidden = !run || run.phase === 'starting' || Boolean(run.logError);
+  tick.disabled = busy || !active(run);
+  tickButton.disabled = tick.disabled;
+  if (!tickEdited && document.activeElement !== tick) tick.value = run?.tickRate ?? state.defaults.tickRate;
+  renderCameras(run);
+  renderProgress(run);
+  renderChat(run);
+  syncSetup();
+}
+
+async function refresh() {
+  const response = await fetch('/api/state');
+  if (!response.ok) throw new Error('The dashboard did not respond.');
+  state = await response.json();
+  if (!settings) initialize();
+  render();
+}
+
+async function control(action, body = {}) {
+  if (busy) return;
+  alert(null);
+  busy = action;
+  render();
+  try {
+    const response = await fetch('/api/' + action, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error((await response.json()).error);
+    if (action === 'start' || action === 'restart') tabs(true);
+    if (action === 'tick') tickEdited = false;
+    await refresh();
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    busy = null;
+    render();
+  }
+}
+
+setupTab.addEventListener('click', () => tabs(false));
+monitorTab.addEventListener('click', () => tabs(true));
+find('setup').addEventListener('change', updateChoices);
+seed.addEventListener('input', updateChoices);
+grace.addEventListener('input', updateChoices);
+find('add-team').addEventListener('click', () => {
+  let number = settings.teams.length + 1;
+  while (settings.teams.some(team => team.name === 'Team ' + number)) number++;
+  const names = new Set(settings.teams.flatMap(team => team.agents.map(agent => agent.name)));
+  let agent = names.size + 1;
+  while (names.has('Agent ' + agent)) agent++;
+  settings.teams.push({ name: 'Team ' + number, agents: [{ name: 'Agent ' + agent, instructions: '' }] });
+  saveSettings();
+  renderTeams();
+  syncSetup();
+  find('teams').lastChild.querySelector('input').focus();
+});
+start.addEventListener('click', () => control('start', settings));
+pause.addEventListener('click', () => control(state.run.phase === 'paused' ? 'resume' : 'pause'));
+stop.addEventListener('click', () => control('stop'));
+restart.addEventListener('click', () => control('restart'));
+tick.addEventListener('input', () => { tickEdited = true; });
+tick.addEventListener('keydown', event => { if (event.key === 'Enter') tickButton.click(); });
+tickButton.addEventListener('click', () => {
+  if (tick.reportValidity() && tick.value !== '') control('tick', { rate: tick.valueAsNumber });
+});
+filter.addEventListener('change', () => renderChat(state.run));
+find('show-all').addEventListener('click', () => {
+  const previous = cameraFocus;
+  cameraFocus = null;
+  renderCameras(state.run);
+  tiles.get(previous)?.name.focus();
+});
+find('fullscreen').addEventListener('click', async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await cameraPanel.requestFullscreen();
+  } catch (error) { alert(error.message); }
+});
+document.addEventListener('fullscreenchange', () =>
+  setText(find('fullscreen'), document.fullscreenElement ? 'Exit full screen' : 'Full screen'));
+
+async function poll() {
+  try {
+    if (!busy) await refresh();
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    setTimeout(poll, 800);
+  }
+}
+void poll();

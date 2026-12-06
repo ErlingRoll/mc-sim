@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Minecraft Control Room</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+<div id="minecraft-sim">
+  <div class="sim-top">
+    <div class="sim-width sim-top-inner">
+      <span class="sim-brand"><span class="sim-flag" aria-hidden="true"></span>Minecraft Control Room</span>
+      <span class="sim-label" id="sim-connection">Connecting</span>
+    </div>
+  </div>
+  <main class="sim-width sim-main">
+    <div class="sim-intro">
+      <h1 id="sim-heading">Agent setup</h1>
+      <div class="sim-start">
+        <span>No time limit</span>
+        <button type="button" id="sim-start" class="sim-primary" disabled>Start run</button>
+      </div>
+    </div>
+    <nav aria-label="Control room" class="sim-nav">
+      <button type="button" aria-pressed="true" aria-controls="sim-setup">Agent setup</button>
+      <button type="button" aria-pressed="false" aria-controls="sim-monitor">Monitor</button>
+    </nav>
+
+    <p id="sim-notice" class="sim-notice" role="status" hidden></p>
+    <section id="sim-setup" class="sim-setup" aria-label="Agent setup">
+      <div class="sim-settings">
+        <section class="sim-panel" aria-labelledby="sim-world-title">
+          <header class="sim-section-head"><h2 id="sim-world-title">World</h2></header>
+          <fieldset class="sim-world">
+            <legend class="sim-sr">World generation</legend>
+            <div class="sim-world-choices">
+              <label><input type="radio" name="sim-world" value="random" checked> Random</label>
+              <label><input type="radio" name="sim-world" value="seeded"> Seeded</label>
+            </div>
+            <p id="sim-random-note" class="sim-muted">A new seed is chosen when you start a run.</p>
+            <label id="sim-seed-label" class="sim-field" hidden>
+              <span>World seed</span>
+              <input id="sim-seed" type="text" maxlength="120" placeholder="Number or text" autocomplete="off" disabled>
+            </label>
+          </fieldset>
+        </section>
+
+        <section class="sim-panel" aria-labelledby="sim-goals-title">
+          <header class="sim-section-head">
+            <h2 id="sim-goals-title">Goal flags</h2>
+            <output id="sim-goal-count" class="sim-muted">2 selected</output>
+          </header>
+          <fieldset id="sim-goals" class="sim-goals"><legend class="sim-sr">Required goals</legend></fieldset>
+          <p class="sim-muted sim-goal-note">Each team works together to complete all selected flags.</p>
+        </section>
+
+        <section class="sim-panel" aria-labelledby="sim-chat-setup-title">
+          <header class="sim-section-head"><h2 id="sim-chat-setup-title">Agent chat</h2></header>
+          <fieldset class="sim-chat-options">
+            <legend class="sim-sr">Chat permissions</legend>
+            <label>
+              <input id="sim-allow-team-chat" type="checkbox" aria-describedby="sim-team-chat-help" checked>
+              <span>Allow team chat <small id="sim-team-chat-help" class="sim-muted">Agents on the same team</small></span>
+            </label>
+            <label>
+              <input id="sim-allow-all-chat" type="checkbox" aria-describedby="sim-all-chat-help">
+              <span>Allow all chat <small id="sim-all-chat-help" class="sim-muted">All agents, across teams</small></span>
+            </label>
+          </fieldset>
+        </section>
+        <section class="sim-panel" aria-labelledby="sim-pvp-title">
+          <header class="sim-section-head"><h2 id="sim-pvp-title">PvP</h2></header>
+          <fieldset class="sim-pvp-options">
+            <legend class="sim-sr">Player versus player</legend>
+            <label class="sim-check"><input id="sim-allow-pvp" type="checkbox"> Allow PvP</label>
+            <label id="sim-grace-label" class="sim-field">
+              <span>Grace period (seconds)</span>
+              <input id="sim-grace" type="number" min="0" step="1" value="0" disabled aria-describedby="sim-grace-help">
+            </label>
+            <p id="sim-grace-help" class="sim-muted">Time after starting before PvP turns on. Pausing stops the countdown.</p>
+          </fieldset>
+        </section>
+      </div>
+
+      <section class="sim-panel sim-roster" aria-labelledby="sim-roster-title">
+        <header class="sim-section-head sim-roster-head">
+          <div>
+            <h2 id="sim-roster-title">Teams and agents</h2>
+            <p class="sim-muted">Add a starting strategy or standing instructions. Leave blank for the agent to decide.</p>
+            <p id="sim-model" class="sim-muted"></p>
+          </div>
+          <button type="button" id="sim-add-team" class="sim-quiet" disabled>Add team</button>
+        </header>
+        <div id="sim-teams"></div>
+      </section>
+    </section>
+
+    <section id="sim-monitor" aria-label="Monitor" hidden>
+      <section class="sim-panel sim-run" aria-labelledby="sim-run-title">
+        <header class="sim-section-head">
+          <h2 id="sim-run-title">Run controls</h2>
+          <output id="sim-run-state" class="sim-run-state" aria-live="polite">Ready</output>
+        </header>
+        <div class="sim-run-body">
+          <div class="sim-run-meta">
+            <span class="sim-muted">World seed</span>
+            <strong id="sim-run-seed">—</strong>
+            <span class="sim-muted">Active time <strong id="sim-elapsed">0:00</strong></span>
+            <span class="sim-muted">PvP <strong id="sim-pvp-state">—</strong></span>
+          </div>
+          <div class="sim-run-interactions">
+            <div class="sim-run-buttons" aria-label="Run actions">
+              <button type="button" id="sim-pause" disabled>Pause</button>
+              <button type="button" id="sim-stop" disabled>Stop</button>
+              <button type="button" id="sim-restart" disabled title="Start a new world with the same seed and settings">Restart</button>
+              <a href="/api/events" class="sim-link" id="sim-events" hidden>Download log</a>
+            </div>
+            <label class="sim-field sim-tick-control">
+              <span>Tick speed</span>
+              <span class="sim-tick-value"><input id="sim-tick" type="number" min="1" step="1" value="20" disabled> <span>ticks/s</span></span>
+            </label>
+            <button type="button" id="sim-apply-tick" disabled>Apply</button>
+
+          </div>
+        </div>
+      </section>
+      <section class="sim-panel sim-camera-panel" id="sim-camera-panel" aria-labelledby="sim-camera-title" hidden>
+        <header class="sim-section-head sim-camera-head">
+          <h2 id="sim-camera-title">First-person cameras</h2>
+          <div class="sim-camera-actions">
+            <button id="sim-show-all" type="button" hidden>All cameras</button>
+            <button id="sim-fullscreen" type="button" hidden>Full screen</button>
+          </div>
+        </header>
+        <div id="sim-cameras"></div>
+      </section>
+      <div class="sim-monitor-details">
+        <section class="sim-panel" aria-labelledby="sim-chat-title">
+          <header class="sim-section-head sim-chat-head">
+            <div>
+              <h2 id="sim-chat-title">Agent chat</h2>
+            </div>
+            <label id="sim-chat-filter-label" class="sim-field" hidden>
+              <span class="sim-sr">Chat channel</span>
+              <select id="sim-chat-filter"></select>
+            </label>
+          </header>
+          <p id="sim-chat-empty" class="sim-muted sim-chat-empty">Start a run to view chat.</p>
+          <ol id="sim-chat-messages" aria-label="Chat messages" hidden></ol>
+        </section>
+        <section class="sim-panel" aria-labelledby="sim-progress-title">
+          <header class="sim-section-head"><h2 id="sim-progress-title">Team goal progress</h2></header>
+          <p class="sim-muted sim-no-run" id="sim-no-run">Start a run from Agent setup.</p>
+          <div id="sim-progress"></div>
+        </section>
+      </div>
+    </section>
+  </main>
+</div>
+
+</body>
+</html>

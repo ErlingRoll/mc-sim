@@ -1,0 +1,184 @@
+import { createServer } from 'node:http';
+import { createReadStream } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { join, resolve } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { parseArgs } from 'node:util';
+import { pathToFileURL } from 'node:url';
+import { createCameras } from './camera.mjs';
+import { defaults, goalFlags, limits, readConfig, wholeNumber } from './config.mjs';
+import { checkSetup, version, runtime } from './minecraft.mjs';
+import { modelFromEnvironment } from './model.mjs';
+import { Run } from './run.mjs';
+
+const host = '127.0.0.1';
+const staticFiles = new Map(await Promise.all([
+  ['/', 'index.html', 'text/html'],
+  ['/style.css', 'style.css', 'text/css'],
+  ['/app.js', 'app.js', 'text/javascript'],
+  ['/camera.css', 'camera.css', 'text/css'],
+  ['/camera-frame.js', 'camera-frame.js', 'text/javascript'],
+].map(async ([path, file, type]) => [path, {
+  body: await readFile(new URL('./web/' + file, import.meta.url)), type: type + '; charset=utf-8',
+}])));
+
+function send(response, status, type, body) {
+  response.writeHead(status, {
+    'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+  });
+  response.end(body);
+}
+
+const json = (response, code, body) => send(response, code, 'application/json; charset=utf-8', JSON.stringify(body));
+
+async function readJson(request) {
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of request) {
+    bytes += chunk.length;
+    if (bytes > 150_000) throw new Error('Run settings are too large.');
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw new Error('Send valid JSON settings.');
+  }
+}
+
+export async function launchDashboard({
+  port = 8770, minecraftPort = 25568, stateDir = join(runtime, 'runs'), model = null,
+} = {}) {
+  let current = null;
+  let operations = Promise.resolve();
+  let closing = false;
+  let origin;
+  let cameras;
+  const setupError = await checkSetup().then(() => null, error => error.message);
+
+  function exclusive(task) {
+    const pending = operations.then(task);
+    operations = pending.catch(() => {});
+    return pending;
+  }
+
+  function start(config) {
+    current = new Run(config, { port: minecraftPort, stateDir, model });
+    void current.start().catch(console.error);
+    return { id: current.id };
+  }
+
+  async function handle(request, response) {
+    if (request.headers.host !== new URL(origin).host) return json(response, 403, { error: 'Use the loopback dashboard address.' });
+    const path = new URL(request.url, origin).pathname;
+    if (await cameras.handle(request, response, path)) return;
+    if (request.method === 'GET' && staticFiles.has(path)) {
+      const { body, type } = staticFiles.get(path);
+      return send(response, 200, type, body);
+    }
+    if (request.method === 'GET' && path === '/api/state') {
+      return json(response, 200, {
+        version, minecraftPort, setupError, defaults, goalFlags, limits,
+        model: model?.name ?? null, run: current?.snapshot() ?? null,
+      });
+    }
+    if (request.method === 'GET' && path === '/api/events' && current?.log && !current.logError) {
+      response.writeHead(200, {
+        'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff', 'Content-Disposition': 'attachment; filename="run-' + current.id + '.ndjson"',
+      });
+      await pipeline(createReadStream(join(current.dir, 'events.ndjson')), response);
+      return;
+    }
+    if (request.method !== 'POST' || !path.startsWith('/api/')) return json(response, 404, { error: 'Page unavailable.' });
+    if (request.headers.origin !== origin || request.headers['content-type']?.split(';')[0] !== 'application/json') {
+      return json(response, 403, { error: 'Use the controls in the local dashboard.' });
+    }
+    const action = path.slice('/api/'.length);
+    if (!['start', 'pause', 'resume', 'stop', 'restart', 'tick'].includes(action)) return json(response, 404, { error: 'Unknown control.' });
+    let config, rate;
+    try {
+      const body = await readJson(request);
+      if (action === 'start') config = readConfig(body, { modelReady: Boolean(model) });
+      if (action === 'tick') rate = wholeNumber(body?.rate, 'Tick speed', limits.minTickRate, limits.maxTickRate);
+    } catch (error) {
+      return json(response, 400, { error: error.message });
+    }
+    try {
+      const result = await exclusive(async () => {
+        if (closing) throw new Error('The launcher is closing.');
+        if (action === 'start') {
+          if (setupError) throw new Error(setupError);
+          if (current && !['stopped', 'failed'].includes(current.phase)) throw new Error('Stop the current run before starting a new one.');
+          return start(config);
+        }
+        if (!current) throw new Error('Start a run first.');
+        if (action === 'restart') {
+          await current.exclusive(() => current.finish('stopped'));
+          return start(current.config);
+        }
+        await current.exclusive(() => {
+          if (action === 'pause') return current.pause();
+          if (action === 'resume') return current.resume();
+          if (action === 'stop') return current.finish('stopped');
+          return current.setTickRate(rate);
+        });
+        return { ok: true };
+      });
+      return json(response, 200, result);
+    } catch (error) {
+      return json(response, 409, { error: error.message });
+    }
+  }
+
+  const http = createServer((request, response) => {
+    handle(request, response).catch(error => {
+      console.error(error);
+      if (!response.headersSent && !response.destroyed) json(response, 500, { error: 'Dashboard request failed.' });
+      else response.destroy();
+    });
+  });
+  http.listen(port, host);
+  await once(http, 'listening');
+  origin = 'http://' + host + ':' + http.address().port;
+  cameras = createCameras(origin, () => current);
+
+  return {
+    origin,
+    async close() {
+      if (closing) return;
+      closing = true;
+      cameras.close();
+      await operations;
+      await current?.exclusive(() => current.finish('stopped'));
+      await new Promise(resolve => http.close(resolve));
+    },
+  };
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  const { values } = parseArgs({
+    options: {
+      port: { type: 'string', default: '8770' },
+      'minecraft-port': { type: 'string', default: '25568' },
+      'state-dir': { type: 'string', default: join(runtime, 'runs') },
+    },
+  });
+  try {
+    const app = await launchDashboard({
+      port: wholeNumber(Number(values.port), 'Browser port', 1024, 65535),
+      minecraftPort: wholeNumber(Number(values['minecraft-port']), 'Minecraft port', 1024, 65535),
+      stateDir: resolve(values['state-dir']),
+      model: modelFromEnvironment(),
+    });
+    console.log('Minecraft Control Room: ' + app.origin);
+    const close = () => app.close().catch(error => { console.error(error); process.exitCode = 1; });
+    process.once('SIGINT', close);
+    process.once('SIGTERM', close);
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}
