@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { once } from 'node:events';
@@ -12,6 +13,7 @@ import { checkSetup, version, runtime } from './minecraft.mjs';
 import { modelFromEnvironment, openAIFromEnvironment, selectController } from './model.mjs';
 import { Run } from './run.mjs';
 import { claimCheckpoint, listCheckpoints, recoverCheckpoints } from './checkpoints.mjs';
+import { prepareRelaunch, receiveRelaunch } from './launcher-restart.mjs';
 
 const host = '127.0.0.1';
 const staticFiles = new Map(await Promise.all([
@@ -52,13 +54,16 @@ async function readJson(request) {
 
 export async function launchDashboard({
   port = 8770, minecraftPort = 25568, stateDir = join(runtime, 'runs'), model = null, openAI = null,
+  prepareRestart, restoreId, launcherError = null,
 } = {}) {
+  const launcherId = randomUUID();
   let current = null;
   let operations = Promise.resolve();
   let closing = false;
   let closeTask;
   let origin;
   let cameras;
+  let restoring = Boolean(restoreId);
   const setupError = await checkSetup().then(() => null, error => error.message);
   await recoverCheckpoints(stateDir);
 
@@ -112,7 +117,8 @@ export async function launchDashboard({
         version, minecraftPort, setupError, goalFlags, limits,
         defaults: { ...defaults, controller: { provider: model ? 'configured' : 'builtin' } },
         model: model?.name ?? null, openAIReady: Boolean(openAI), run: current?.snapshot(inventoryFor) ?? null,
-        savedRuns: await listCheckpoints(stateDir), closing,
+        savedRuns: await listCheckpoints(stateDir), closing, launcherId, launcherPid: process.pid,
+        canRestartLauncher: Boolean(prepareRestart), restoring, launcherError,
       });
     }
     if (request.method === 'GET' && path === '/api/events' && current?.log && !current.logError) {
@@ -136,7 +142,7 @@ export async function launchDashboard({
         return json(response, 502, { error: error.message });
       }
     }
-    if (!['start', 'pause', 'resume', 'stop', 'restart', 'tick', 'save-exit', 'restore'].includes(action)) {
+    if (!['start', 'pause', 'resume', 'stop', 'restart', 'tick', 'save-exit', 'restore', 'restart-launcher'].includes(action)) {
       return json(response, 404, { error: 'Unknown control.' });
     }
     let body, config, rate, selectedModel;
@@ -151,12 +157,44 @@ export async function launchDashboard({
       return json(response, 400, { error: error.message });
     }
     try {
+      let afterResponse;
       const result = await exclusive(async () => {
         if (closing) throw new Error('The launcher is closing.');
         if (action === 'start' || action === 'restore') {
           if (setupError) throw new Error(setupError);
           if (current && !['stopped', 'failed', 'saved'].includes(current.phase)) throw new Error('Stop the current run first.');
-          return action === 'restore' ? restore(body?.id) : start(config, selectedModel);
+          const run = action === 'restore' ? await restore(body?.id) : start(config, selectedModel);
+          launcherError = null;
+          return run;
+        }
+        if (action === 'restart-launcher') {
+          if (!prepareRestart) throw new Error('This launcher does not support browser restarts.');
+          if (['starting', 'stopping'].includes(current?.phase)) throw new Error('Wait for the current run to finish changing state.');
+          await current?.ready;
+          const active = ['running', 'paused'].includes(current?.phase);
+          const id = active ? current.id : body?.id;
+          if (!active && id !== undefined && !(await listCheckpoints(stateDir)).some(run => run.id === id && !run.error)) {
+            throw new Error('Choose an available saved run.');
+          }
+          const replacement = await prepareRestart();
+          try {
+            if (active) await current.exclusive(() => current.save());
+          } catch (error) {
+            replacement.cancel();
+            throw error;
+          }
+          closing = true;
+          afterResponse = async () => {
+            try {
+              await close();
+            } catch (error) {
+              replacement.cancel();
+              launcherError = error.message;
+              return;
+            }
+            await replacement.launch(id);
+          };
+          return { id, launcherId };
         }
         if (!current) throw new Error('Start a run first.');
         if (current.phase !== 'starting') await current.ready;
@@ -167,6 +205,7 @@ export async function launchDashboard({
         if (action === 'save-exit') {
           await current.exclusive(() => current.save());
           closing = true;
+          afterResponse = close;
           return { id: current.id };
         }
         await current.exclusive(() => {
@@ -177,8 +216,8 @@ export async function launchDashboard({
         });
         return { ok: true };
       });
-      if (action === 'save-exit') {
-        const exit = () => close().catch(console.error);
+      if (afterResponse) {
+        const exit = () => afterResponse().catch(console.error);
         if (response.destroyed) void exit();
         else response.once('close', exit);
       }
@@ -200,6 +239,19 @@ export async function launchDashboard({
   origin = 'http://' + host + ':' + http.address().port;
   cameras = createCameras(origin, () => current);
   http.on('upgrade', (request, socket, head) => cameras.upgrade(request, socket, head));
+
+  if (restoreId) {
+    void exclusive(async () => {
+      try {
+        if (setupError) throw new Error(setupError);
+        await restore(restoreId);
+      } catch (error) {
+        launcherError = 'The launcher restarted. Could not reopen the saved run. ' + error.message;
+      } finally {
+        restoring = false;
+      }
+    });
+  }
 
   function close() {
     if (closeTask) return closeTask;
@@ -230,6 +282,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       port: { type: 'string', default: '8770' },
       'minecraft-port': { type: 'string', default: '25568' },
       'state-dir': { type: 'string', default: join(runtime, 'runs') },
+      handoff: { type: 'boolean', default: false },
     },
   });
   try {
@@ -238,19 +291,38 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       return '';
     });
     const modelEnvironment = { ...parseEnv(localSettings), ...process.env };
-    const app = await launchDashboard({
+    const options = {
       port: wholeNumber(Number(values.port), 'Browser port', 1024, 65535),
       minecraftPort: wholeNumber(Number(values['minecraft-port']), 'Minecraft port', 1024, 65535),
       stateDir: resolve(values['state-dir']),
       model: modelFromEnvironment(modelEnvironment),
       openAI: openAIFromEnvironment(modelEnvironment),
-    });
-    console.log('Minecraft Control Room: ' + app.origin);
+    };
+    let app;
+    const open = async (restoreId, launcherError) => {
+      app = await launchDashboard({ ...options, restoreId, launcherError, prepareRestart: async () => {
+        const replacement = await prepareRelaunch(options);
+        return { cancel: replacement.cancel, launch: async id => {
+          try {
+            await replacement.launch(id);
+          } catch (error) {
+            console.error(error.message);
+            await open(undefined, 'The launcher restart failed. Saved simulations are available. ' + error.message);
+          }
+        } };
+      } });
+      console.log('Minecraft Control Room: ' + app.origin);
+    };
+    await open(values.handoff ? await receiveRelaunch() : undefined);
+    if (values.handoff && process.connected) process.send({ type: 'listening' });
     const close = () => app.close().catch(error => { console.error(error); process.exitCode = 1; });
     process.on('SIGINT', close);
     process.on('SIGTERM', close);
   } catch (error) {
     console.error(error.message);
+    if (process.connected) process.send({ type: 'error', message: error.message }, () => {
+      if (process.connected) process.disconnect();
+    });
     process.exitCode = 1;
   }
 }

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { defaults, readConfig } from '../config.mjs';
 import { launchDashboard } from '../monitor.mjs';
@@ -152,4 +154,90 @@ test('a checkpoint restores the same simulation paused across launcher restarts'
   assert.equal(events.filter(event => event.type === 'restored').length, 2);
   const attempts = events.filter(event => event.type === 'agent-plan').map(event => event.attempt);
   assert.ok(attempts.every((attempt, index) => index === 0 || attempt > attempts[index - 1]), 'plan IDs continue across restarts');
+});
+
+test('the browser replaces the launcher process and restores the active or selected run', { timeout: 120_000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'mc-sim-browser-restart-'));
+  const minecraftPort = Number(process.env.MC_SIM_TEST_PORT || '25579');
+  let requests = 0;
+  const fixture = createServer((request, response) => {
+    request.resume();
+    request.on('end', () => {
+      requests++;
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ choices: [{ message: { content: '{"action":"wait","objective":"Stand by"}' } }] }));
+    });
+  });
+  const portReservation = createServer();
+  fixture.listen(0, '127.0.0.1');
+  portReservation.listen(0, '127.0.0.1');
+  await Promise.all([once(fixture, 'listening'), once(portReservation, 'listening')]);
+  const port = portReservation.address().port;
+  await new Promise(resolve => portReservation.close(resolve));
+  const app = { origin: 'http://127.0.0.1:' + port };
+  const env = { ...process.env, MC_SIM_MODEL: 'browser-restart-fixture',
+    MC_SIM_MODEL_URL: 'http://127.0.0.1:' + fixture.address().port + '/v1',
+    MC_SIM_MODEL_KEY: '', MC_SIM_OPENAI_API_KEY: '', OPENAI_API_KEY: '' };
+  const children = new Set();
+  const boot = () => {
+    const child = spawn(process.execPath, [fileURLToPath(new URL('../monitor.mjs', import.meta.url)),
+      '--port', String(port), '--minecraft-port', String(minecraftPort), '--state-dir', dir,
+    ], { env, windowsHide: true, stdio: 'ignore' });
+    children.add(child);
+    child.once('exit', () => children.delete(child));
+    return child;
+  };
+  const status = () => state(app).catch(() => null);
+  t.after(async () => {
+    const dashboard = await status();
+    if (dashboard && ['running', 'paused'].includes(dashboard.run?.phase)) {
+      await control(app, 'save-exit');
+      await until(async () => !await status(), 'test launcher stops');
+    } else if (dashboard) {
+      process.kill(dashboard.launcherPid);
+    }
+    for (const child of children) child.kill();
+    await new Promise(resolve => fixture.close(resolve));
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const original = boot();
+  const initial = await until(status, 'test launcher listens');
+  assert.equal(initial.launcherPid, original.pid);
+  assert.equal(initial.canRestartLauncher, true);
+  assert.equal((await control(app, 'restart-launcher', { id: 'bad-id' })).status, 409);
+
+  const input = structuredClone(defaults);
+  input.teams = [{ name: 'Amber', agents: [{ name: 'Cedar', instructions: '' }] }];
+  input.controller = { provider: 'configured' };
+  const { id } = await checked(app, 'start', input);
+  await until(async () => (await status())?.run?.agents[0].objective === 'Stand by', 'agent gets a plan');
+  const gone = once(original, 'exit');
+  assert.equal((await checked(app, 'restart-launcher')).id, id);
+  await gone;
+  const reopened = await until(async () => {
+    const dashboard = await status();
+    return dashboard?.run?.phase === 'paused' && dashboard;
+  }, 'the replacement reopens the current run paused');
+  assert.notEqual(reopened.launcherId, initial.launcherId);
+  assert.notEqual(reopened.launcherPid, original.pid);
+  assert.equal(reopened.minecraftPort, minecraftPort);
+  assert.equal(reopened.run.id, id);
+  assert.equal(reopened.run.agents[0].objective, 'Stand by');
+  const held = requests;
+  await delay(350);
+  assert.equal(requests, held, 'agents stay paused after a browser restart');
+
+  await checked(app, 'save-exit');
+  await until(async () => !await status(), 'replacement can save and exit');
+  const idle = boot();
+  await until(async () => (await status())?.savedRuns.some(run => run.id === id), 'idle dashboard lists the save');
+  await checked(app, 'restart-launcher', { id });
+  const chosen = await until(async () => {
+    const dashboard = await status();
+    return dashboard?.launcherPid !== idle.pid && dashboard?.run?.phase === 'paused' && dashboard;
+  }, 'the replacement reopens the selected saved run');
+  assert.equal(chosen.run.id, id);
+  assert.equal(chosen.run.elapsedMs, reopened.run.elapsedMs);
+  assert.equal(requests, held);
 });

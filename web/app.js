@@ -7,6 +7,7 @@ const pause = find('pause');
 const stop = find('stop');
 const saveExit = find('save-exit');
 const restart = find('restart');
+const restartLauncher = find('restart-launcher');
 const savedRun = find('saved-run');
 const restore = find('restore');
 const savedDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -37,6 +38,7 @@ let openAIModels;
 let loadingModels = false;
 let modelsError;
 let awaitingLauncher = false;
+let restartingLauncher;
 let savedOptions;
 
 function element(tag, className, text) {
@@ -582,22 +584,24 @@ function render() {
   }
   setText(find('connection'), state.setupError ? 'Setup required' : 'Java ' + state.version + ' · local');
   if (state.setupError) alert(state.setupError);
-  else if (run?.error) alert(run.error);
-  const pendingPhase = { start: 'Starting', stop: 'Stopping', restart: 'Restarting', 'save-exit': 'Saving', restore: 'Restoring' }[busy];
-  setText(find('run-state'), pendingPhase ?? (run ? run.phase[0].toUpperCase() + run.phase.slice(1) : 'Ready'));
+  else if (run?.error || state.launcherError) alert(run?.error || state.launcherError);
+  const pendingPhase = { start: 'Starting', stop: 'Stopping', restart: 'Restarting', 'save-exit': 'Saving', restore: 'Restoring', 'restart-launcher': 'Restarting' }[busy];
+  setText(find('run-state'), (restartingLauncher ? 'Restarting' : pendingPhase) ?? (run ? run.phase[0].toUpperCase() + run.phase.slice(1) : 'Ready'));
   find('run-state').dataset.state = find('run-state').textContent;
   setText(find('run-seed'), run?.seed ?? '—');
   setText(find('elapsed'), duration(run?.elapsedMs ?? 0));
   setText(find('pvp-state'), !run ? '—' : run.pvp.status === 'active' ? 'On' : run.pvp.status === 'off' ? 'Off'
     : 'Grace · ' + run.pvp.remainingSeconds + 's');
   setText(find('run-model'), run ? run.model ?? 'Built-in rules' : '—');
-  pause.disabled = busy || !active(run);
+  pause.disabled = busy || awaitingLauncher || !active(run);
   setText(pause, run?.phase === 'paused' ? 'Resume' : 'Pause');
-  stop.disabled = busy || !inProgress(run) || run.phase === 'stopping';
-  saveExit.disabled = busy || !active(run);
+  stop.disabled = busy || awaitingLauncher || !inProgress(run) || run.phase === 'stopping';
+  saveExit.disabled = busy || awaitingLauncher || !active(run);
   restart.disabled = busy || awaitingLauncher || !run || ['starting', 'stopping', 'saved'].includes(run.phase);
+  restartLauncher.hidden = !state.canRestartLauncher;
+  restartLauncher.disabled = Boolean(busy || awaitingLauncher || state.closing || ['starting', 'stopping'].includes(run?.phase));
   find('events').hidden = awaitingLauncher || !run || run.phase === 'starting' || Boolean(run.logError);
-  tick.disabled = busy || !active(run);
+  tick.disabled = busy || awaitingLauncher || !active(run);
   tickButton.disabled = tick.disabled;
   if (!tickEdited && document.activeElement !== tick) tick.value = run?.tickRate ?? state.defaults.tickRate;
   renderCameras(run);
@@ -617,6 +621,14 @@ async function refresh() {
   const response = await fetch(search.size ? '/api/state?' + search.toString() : '/api/state');
   if (!response.ok) throw new Error('The dashboard did not respond.');
   const next = await response.json();
+  if (restartingLauncher) {
+    if (next.launcherId !== restartingLauncher.previous && !next.restoring && !next.closing) {
+      window.location.reload();
+      return;
+    }
+    if (!next.launcherError || next.closing) return;
+    restartingLauncher = undefined;
+  }
   if (awaitingLauncher && next.closing) return;
   if (awaitingLauncher) {
     awaitingLauncher = false;
@@ -628,7 +640,7 @@ async function refresh() {
 }
 
 async function control(action, body = {}) {
-  if (busy) return;
+  if (busy || awaitingLauncher) return;
   alert(null);
   busy = action;
   render();
@@ -637,6 +649,13 @@ async function control(action, body = {}) {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
     });
     if (!response.ok) throw new Error((await response.json()).error);
+    if (action === 'restart-launcher') {
+      awaitingLauncher = true;
+      restartingLauncher = { previous: state.launcherId, since: performance.now() };
+      if (active(state.run)) state.run.phase = 'saved';
+      alert('Restarting the launcher. This page will reopen when it is ready.');
+      return;
+    }
     if (action === 'save-exit') {
       awaitingLauncher = true;
       state.run.phase = 'saved';
@@ -690,6 +709,10 @@ saveExit.addEventListener('click', () => control('save-exit'));
 savedRun.addEventListener('change', renderSavedRuns);
 restore.addEventListener('click', () => control('restore', { id: savedRun.value }));
 restart.addEventListener('click', () => control('restart'));
+restartLauncher.addEventListener('click', () => {
+  const selected = state.savedRuns?.find(run => run.id === savedRun.value && !run.error);
+  control('restart-launcher', monitorOpen && !inProgress(state.run) && selected ? { id: selected.id } : {});
+});
 tick.addEventListener('input', () => { tickEdited = true; });
 tick.addEventListener('keydown', event => { if (event.key === 'Enter') tickButton.click(); });
 tickButton.addEventListener('click', () => {
@@ -717,6 +740,9 @@ async function poll() {
   } catch (error) {
     if (!awaitingLauncher) alert(error.message);
   } finally {
+    if (restartingLauncher && performance.now() - restartingLauncher.since > 30_000) {
+      alert('Still waiting for the launcher. Saved runs are stored on disk.');
+    }
     setTimeout(poll, 800);
   }
 }

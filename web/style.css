@@ -50,6 +50,7 @@ body { margin: 0; background: #161917; }
   #minecraft-sim .sim-nav { display: flex; gap: 4px; margin: 14px 0; border-bottom: 1px solid var(--sim-edge); }
   #minecraft-sim .sim-nav button { background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--sim-soft); }
   #minecraft-sim .sim-nav button[aria-pressed="true"] { color: var(--sim-text); border-bottom-color: var(--sim-accent); }
+  #minecraft-sim #sim-restart-launcher { margin-inline-start: auto; }
   #minecraft-sim .sim-setup { display: grid; grid-template-columns: minmax(270px, .85fr) minmax(0, 1.4fr); align-items: start; gap: var(--sim-gap); }
   #minecraft-sim .sim-settings { display: grid; gap: var(--sim-gap); min-width: 0; }
   #minecraft-sim .sim-panel { min-width: 0; background: var(--sim-panel); border: 1px solid var(--sim-edge); border-radius: var(--sim-radius); }

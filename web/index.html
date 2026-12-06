@@ -26,6 +26,7 @@
     <nav aria-label="Control room" class="sim-nav">
       <button type="button" aria-pressed="true" aria-controls="sim-setup">Agent setup</button>
       <button type="button" aria-pressed="false" aria-controls="sim-monitor">Monitor</button>
+      <button type="button" id="sim-restart-launcher" hidden>Restart launcher</button>
     </nav>
 
     <p id="sim-notice" class="sim-notice" role="status" hidden></p>
@@ -140,7 +141,7 @@
               <button type="button" id="sim-pause" disabled>Pause</button>
               <button type="button" id="sim-stop" disabled>Stop</button>
               <button type="button" id="sim-save-exit" disabled>Save &amp; exit</button>
-              <button type="button" id="sim-restart" disabled title="Start a new world with the same seed and settings">Restart</button>
+              <button type="button" id="sim-restart" disabled title="Start a new world with the same seed and settings">Restart run</button>
               <a href="/api/events" class="sim-link" id="sim-events" hidden>Download log</a>
             </div>
             <label class="sim-field sim-tick-control">
