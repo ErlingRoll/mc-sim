@@ -18,6 +18,7 @@ const staticFiles = new Map(await Promise.all([
   ['/style.css', 'style.css', 'text/css'],
   ['/team-colors.css', 'team-colors.css', 'text/css'],
   ['/app.js', 'app.js', 'text/javascript'],
+  ['/agent-map.js', 'agent-map.js', 'text/javascript'],
   ['/camera.css', 'camera.css', 'text/css'],
 ].map(async ([path, file, type]) => [path, {
   body: await readFile(new URL('./web/' + file, import.meta.url)), type: type + '; charset=utf-8',

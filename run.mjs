@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { agentInventory, openBot, controlAgent, waitForBot } from './agent.mjs';
+import { agentInventory, itemSummary, openBot, controlAgent, waitForBot } from './agent.mjs';
 import { stopControls } from './actions.mjs';
 import { Minecraft } from './minecraft.mjs';
 import { goalMessage, goalTeamCommands, installGoalPack } from './goal-pack.mjs';
@@ -296,9 +296,12 @@ export class Run {
       teams: this.teams.map(({ id, name, progress }) => ({ id, name, progress })),
       agents: this.agents.map(({ id, username, name, team, connected, action, detail, strategy, objective, replanReason }) => {
         const bot = this.bots.get(id);
+        const position = connected && bot?.isAlive ? bot.entity?.position : null;
         return {
           id, username, name, team, action, detail, strategy, objective, replanReason, connected,
           dimension: bot?.game?.dimension, health: bot?.health, food: bot?.food,
+          heldItem: connected ? itemSummary(bot?.heldItem) : null,
+          position: position ? { x: position.x, z: position.z } : null,
           view: connected && bot?.entity && ['running', 'paused'].includes(this.phase) ? bot.cameraView : null,
           ...(inventoryFor.has(id) ? { inventory: connected ? agentInventory(bot) : null } : {}),
         };

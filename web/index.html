@@ -160,6 +160,23 @@
               <button id="sim-fullscreen" type="button" hidden>Full screen</button>
             </div>
           </header>
+          <details class="sim-agent-map" id="sim-agent-map" open>
+            <summary>Agent map</summary>
+            <div class="sim-map-body">
+              <div class="sim-map-plot">
+                <canvas id="sim-map-plot" width="420" height="160" role="img" aria-label="Agent positions, north up"></canvas>
+                <span class="sim-map-empty" id="sim-map-empty" hidden>No agents in this dimension.</span>
+                <span class="sim-map-scale" id="sim-map-scale"></span>
+              </div>
+              <div class="sim-map-controls">
+                <label class="sim-map-dimension">
+                  <span>Dimension</span>
+                  <select id="sim-map-dimension"></select>
+                </label>
+                <ul id="sim-map-agents" aria-label="Agents in this dimension"></ul>
+              </div>
+            </div>
+          </details>
           <div id="sim-cameras"></div>
         </section>
         <section class="sim-panel sim-team-chat" aria-labelledby="sim-team-chat-title">

@@ -1,3 +1,5 @@
+import { createAgentMap, readableDimension } from './agent-map.js';
+
 const find = id => document.getElementById('sim-' + id);
 const [setupTab, monitorTab] = document.querySelectorAll('.sim-nav button');
 const start = find('start');
@@ -24,6 +26,7 @@ let cameraFocus = null;
 let lastRunId = null;
 let lastProgress;
 const chatVersions = new Map();
+const renderAgentMap = createAgentMap(focusCamera);
 let tickEdited = false;
 let savedSeedMode;
 let openAIModels;
@@ -286,8 +289,45 @@ function duration(ms) {
   return hours ? hours + ':' + String(minutes % 60).padStart(2, '0') + ':' + tail : minutes + ':' + tail;
 }
 
-function readableDimension(name) {
-  return { overworld: 'Overworld', the_nether: 'Nether', the_end: 'End' }[name] || name || '';
+function cameraGauge(label, kind, caption) {
+  const node = element('div', 'sim-hud-gauge sim-hud-' + kind);
+  const heading = element('span', 'sim-hud-caption', caption);
+  heading.setAttribute('aria-hidden', 'true');
+  const meter = element('progress');
+  meter.max = 20;
+  meter.setAttribute('aria-label', label);
+  const value = element('span', 'sim-hud-value');
+  value.setAttribute('aria-hidden', 'true');
+  node.append(heading, meter, value);
+  return { node, meter, value };
+}
+
+function cameraHud(agentName) {
+  const node = element('div', 'sim-camera-hud');
+  node.setAttribute('role', 'group');
+  node.setAttribute('aria-label', agentName + ' HUD');
+  const health = cameraGauge('Health', 'health', '♥');
+  const hunger = cameraGauge('Hunger', 'hunger', 'Hunger');
+  const heldItem = element('strong', 'sim-hud-item');
+  const hand = element('span', 'sim-hud-hand');
+  hand.append(element('span', 'sim-hud-caption', 'Holding'), heldItem);
+  node.append(health.node, hunger.node, hand);
+  return { node, health, hunger, heldItem };
+}
+
+function renderCameraHud(hud, agent, source) {
+  hud.node.hidden = !source || !agent.connected;
+  if (hud.node.hidden) return;
+  for (const [gauge, raw] of [[hud.health, agent.health], [hud.hunger, agent.food]]) {
+    gauge.node.hidden = !Number.isFinite(raw);
+    if (gauge.node.hidden) continue;
+    gauge.meter.value = raw;
+    setText(gauge.value, String(Math.ceil(raw)));
+  }
+  const item = agent.heldItem;
+  const label = item ? item.name + (item.count > 1 ? ' ×' + item.count : '') : 'Empty hand';
+  setText(hud.heldItem, label);
+  hud.heldItem.title = label;
 }
 
 function inventoryGroup(title, items, labels = [], selected = null) {
@@ -342,6 +382,12 @@ function teamLabels(run) {
   return new Map(run?.teams.map((team, index) => [team.id, { name: team.name, index }]));
 }
 
+function focusCamera(id) {
+  cameraFocus = id;
+  renderCameras(state.run);
+  find('show-all').focus();
+}
+
 function renderCameras(run) {
   if (!monitorOpen || !run || ['stopped', 'failed'].includes(run.phase)) {
     grid.replaceChildren();
@@ -354,6 +400,7 @@ function renderCameras(run) {
   find('fullscreen').hidden = !document.fullscreenEnabled;
   grid.classList.toggle('sim-camera-focused', Boolean(cameraFocus));
   const teams = teamLabels(run);
+  renderAgentMap(run, teams);
   for (const agent of run.agents) {
     let tile = tiles.get(agent.id);
     if (!tile) {
@@ -361,11 +408,7 @@ function renderCameras(run) {
       const team = teams.get(agent.team);
       node.dataset.team = team.index;
       const view = element('div', 'sim-camera-view');
-      const name = button(agent.name, 'sim-camera-name', () => {
-        cameraFocus = agent.id;
-        renderCameras(state.run);
-        find('show-all').focus();
-      });
+      const name = button(agent.name, 'sim-camera-name', () => focusCamera(agent.id));
       name.setAttribute('aria-label', 'Focus camera for ' + agent.name + ', ' + team.name + ' team');
       const identity = element('div', 'sim-camera-identity');
       identity.append(name, element('span', 'sim-camera-team', team.name));
@@ -396,9 +439,10 @@ function renderCameras(run) {
       replan.append(element('strong', '', 'Last replan'), ' ', reason);
       plan.append(goal, strategy, replan);
       const detail = element('p', 'sim-camera-detail sim-muted');
+      const hud = cameraHud(agent.name);
       node.append(view, label, plan, detail, inventory);
       grid.append(node);
-      tile = { node, view, meta, objective, strategy, summary, replan, reason, detail, name,
+      tile = { node, view, hud, meta, objective, strategy, summary, replan, reason, detail, name,
         inventory, inventoryButton, inventoryKey: null, source: null };
       tiles.set(agent.id, tile);
     }
@@ -413,10 +457,11 @@ function renderCameras(run) {
         const frame = element('iframe');
         frame.title = 'First-person view from ' + agent.name;
         frame.src = source;
-        tile.view.append(frame);
+        tile.view.append(frame, tile.hud.node);
       } else tile.view.append(element('span', 'sim-muted', placeholder));
     } else if (!source) setText(tile.view.firstChild, placeholder);
-    const health = agent.health === undefined ? '' : Math.ceil(agent.health) + ' HP';
+    renderCameraHud(tile.hud, agent, source);
+    const health = !source && Number.isFinite(agent.health) ? Math.ceil(agent.health) + ' HP' : '';
     setText(tile.meta, [readableDimension(agent.dimension), health].filter(Boolean).join(' · '));
     setText(tile.objective, agent.objective || agent.strategy || 'Waiting for a plan…');
     tile.strategy.hidden = !agent.strategy || !agent.objective || agent.strategy === agent.objective;

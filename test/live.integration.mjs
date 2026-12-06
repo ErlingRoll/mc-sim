@@ -179,11 +179,22 @@ test('vanilla server enforces grace and reports actual chat, plans, health and g
   assert.deepEqual(inventory.equipment.head, { name: 'Iron Helmet', count: 1 });
   assert.equal(run.snapshot(new Set(['agent-1'])).agents[1].inventory, undefined);
   assert.equal(run.snapshot().agents[0].inventory, undefined);
+  const readCamera = () => run.snapshot().agents[0];
+  assert.deepEqual(readCamera().heldItem, { name: 'Trident', count: 1 });
+  assert.equal(readCamera().food, cedar.food);
+  assert.equal(readCamera().health, cedar.health);
+  assert.deepEqual(readCamera().position, { x: cedar.entity.position.x, z: cedar.entity.position.z });
   await run.minecraft.batch(['execute in minecraft:the_nether run tp SimAgent1 0 100 0']);
   await until(() => run.snapshot().teams[0].progress.trident && run.snapshot().teams[0].progress.nether, 'Nether and trident goals');
+  await until(() => {
+    const position = readCamera().position;
+    return position && Math.floor(position.x) === 0 && Math.floor(position.z) === 0;
+  }, 'new map position');
+  assert.match(readCamera().dimension, /nether$/);
   assert.equal(run.camera('agent-1', view), null);
   await run.minecraft.batch(['execute in minecraft:the_end run tp SimAgent1 0 100 0']);
   await until(() => run.snapshot().teams[0].progress.end, 'End goal');
+  assert.match(readCamera().dimension, /end$/);
   assert.deepEqual(run.snapshot().teams[1].progress, {});
   await run.exclusive(() => run.finish('stopped'));
   assert.equal(run.phase, 'stopped');

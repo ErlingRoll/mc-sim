@@ -44,18 +44,21 @@ function worldChange(bot, view, state, context) {
   return null;
 }
 
+export function itemSummary(stack) {
+  return stack ? { name: stack.displayName || stack.name, count: stack.count } : null;
+}
+
 export function agentInventory(bot) {
   if (!bot?.inventory) return null;
   const player = bot.inventory;
   const window = bot.currentWindow;
   const storage = window && window.hotbarStart - window.inventoryStart === 27 ? window : player;
-  const item = stack => stack ? { name: stack.displayName || stack.name, count: stack.count } : null;
   return {
-    backpack: storage.slots.slice(storage.inventoryStart, storage.hotbarStart).map(item),
-    hotbar: storage.slots.slice(storage.hotbarStart, storage.inventoryEnd).map(item),
+    backpack: storage.slots.slice(storage.inventoryStart, storage.hotbarStart).map(itemSummary),
+    hotbar: storage.slots.slice(storage.hotbarStart, storage.inventoryEnd).map(itemSummary),
     selected: bot.quickBarSlot,
     equipment: Object.fromEntries(['head', 'torso', 'legs', 'feet', 'off-hand'].map(slot => [
-      slot, item(player.slots[bot.getEquipmentDestSlot(slot)]),
+      slot, itemSummary(player.slots[bot.getEquipmentDestSlot(slot)]),
     ])),
   };
 }
