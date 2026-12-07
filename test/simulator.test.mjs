@@ -142,9 +142,62 @@ test('find accepts the hay bale alias and bounds scans to the requested range', 
   };
   const find = range => executeAction(bot, { action: 'find', item: 'minecraft:hay_bale', range }, {}, new AbortController().signal);
   assert.equal(await find(), 'No hay_block within 32 blocks.');
-  assert.equal(await find(48), 'hay_block at (36, 64, 0)');
+  assert.match(await find(48), /^hay_block at \(36, 64, 0\)/);
   await find(1000);
   assert.deepEqual(options.map(({ matching, maxDistance }) => [matching, maxDistance]), [[12, 32], [12, 48], [12, 48]]);
+});
+
+test('resource groups rank exposed blocks and reuse an empty scan until the terrain changes', async () => {
+  const oak = new Vec3(2, 64, 0);
+  const spruce = new Vec3(7, 64, 0);
+  const block = (name, boundingBox) => ({ name, boundingBox });
+  const bot = {
+    entity: { position: new Vec3(0, 64, 0) }, game: { dimension: 'overworld' }, terrainRevision: 0,
+    registry: { blocksByName: {
+      oak_log: { id: 1, name: 'oak_log' }, spruce_log: { id: 2, name: 'spruce_log' },
+      pumpkin_stem: { id: 3, name: 'pumpkin_stem' },
+    } },
+    blockAt(position) {
+      if (position.equals(oak)) return block('oak_log', 'block');
+      if (position.equals(spruce)) return block('spruce_log', 'block');
+      return position.y < 64 || (Math.abs(position.x - 2) <= 1 && Math.abs(position.z) <= 1 && position.y <= 66)
+        ? block('stone', 'block') : block('air', 'empty');
+    },
+  };
+  let hits = [oak, spruce];
+  let scans = 0;
+  bot.findBlocks = ({ matching }) => {
+    scans++;
+    if (Array.isArray(matching)) assert.deepEqual(matching, [1, 2]);
+    else assert.equal(matching, 1);
+    return hits;
+  };
+  const memory = new AgentMemory();
+  const trace = {};
+  const scan = (item, range = 32) => executeAction(bot, { action: 'find', item, range }, { memory },
+    new AbortController().signal, trace);
+  assert.match(await scan('logs'), /^logs at spruce_log \(7, 64, 0\), oak_log/);
+  hits = [];
+  assert.match(await scan('logs'), /^No logs/);
+  assert.match(await scan('oak_log', 20), /recent scan/);
+  assert.equal(scans, 2);
+  assert.equal(trace.scan.cached, true);
+  assert.equal(memory.snapshot('overworld').emptyScans[0].resource, 'logs');
+  bot.terrainRevision++;
+  hits = [oak];
+  assert.match(await scan('oak_log'), /^oak_log at/);
+  assert.equal(scans, 3);
+});
+
+test('a dense search full of buried stone samples the nearby surface', async () => {
+  const bot = {
+    entity: { position: new Vec3(0, 64, 0) },
+    registry: { blocksByName: { stone: { id: 1 } } },
+    blockAt: ({ y }) => y < 64 ? { name: 'stone', type: 1, boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' },
+    findBlocks: () => Array.from({ length: 36 }, (_, i) => new Vec3(i % 6 - 3, 62, Math.floor(i / 6) - 3)),
+  };
+  const found = await executeAction(bot, { action: 'find', item: 'stone' }, {}, new AbortController().signal);
+  assert.match(found, /^stone at \(-?\d+, 63, -?\d+\)/);
 });
 
 test('exploration retries a falsely resolved path, while move reports it as unreachable', async () => {
@@ -181,7 +234,7 @@ test('unreachable coordinates are avoided locally and named mining tries another
     pathfinder: {
       async goto(goal) {
         reached.push(goal.pos ?? 'path');
-        if (goal.pos === blocked) {
+        if (goal.pos?.equals(blocked)) {
           const error = new Error('No path to the goal!');
           error.name = 'NoPath';
           throw error;
@@ -202,9 +255,29 @@ test('unreachable coordinates are avoided locally and named mining tries another
   await assert.rejects(act({ action: 'move', x: 26, z: 0 }), /Recently failed to reach/);
   assert.equal(await act({ action: 'mine', item: 'spruce_log' }), 'Mined spruce_log.');
   assert.equal(await act({ action: 'mine', item: 'spruce_log' }), 'Mined spruce_log.');
-  assert.deepEqual(reached, ['path', blocked, accessible, accessible]);
+  assert.deepEqual(reached, ['path', accessible, accessible]);
+  await assert.rejects(act({ action: 'mine', x: blocked.x, y: blocked.y, z: blocked.z }), /No path to the goal/);
+  assert.equal(memory.blockedRoute('overworld', origin, blocked, 'block'), true);
   assert.equal(memory.blockedRoute('overworld', origin.offset(0, -12, 0), blocked, 'block'), false);
   assert.equal(memory.blockedRoute('overworld', origin, blocked, 'block', Date.now() + 31_000), false);
+});
+
+test('move tries a short walkable detour and verifies the original destination', async () => {
+  const bot = {
+    entity: { position: new Vec3(0, 64, 0) },
+    blockAt: point => point.y < 64 ? { name: 'stone', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' },
+    pathfinder: { setGoal() {} },
+  };
+  let paths = 0;
+  bot.pathfinder.goto = async goal => {
+    paths++;
+    if (paths === 1) throw Object.assign(new Error('Direct route timed out.'), { name: 'Timeout' });
+    bot.entity.position = paths === 2 ? new Vec3(5, 64, 5) : new Vec3(goal.x, 64, goal.z);
+  };
+  const trace = {};
+  assert.equal(await executeAction(bot, { action: 'move', x: 25, z: 0 }, {}, new AbortController().signal, trace), 'Reached (25, 64, 0).');
+  assert.equal(paths, 3);
+  assert.deepEqual(trace.detour.reached, [5, 64, 5]);
 });
 
 test('checkpoint claims are exclusive, failed restores can retry, and saved runs contain no model credentials', async t => {
@@ -429,7 +502,7 @@ test('an agent keeps its own landmarks and setbacks and finds unproductive route
   const recall = memory.snapshot('overworld');
   assert.deepEqual(recall.landmarks, [portal]);
   assert.ok(recall.setbacks.some(setback => setback.action === 'find obsidian' && setback.attempts === 2));
-  assert.deepEqual(new AgentMemory().snapshot('overworld'), { landmarks: [], setbacks: [] });
+  assert.deepEqual(new AgentMemory().snapshot('overworld'), { landmarks: [], setbacks: [], emptyScans: [] });
 });
 
 test('private coordination and public bluffing stay in separate chat histories', () => {

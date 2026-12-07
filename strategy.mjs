@@ -142,7 +142,7 @@ export function survivalDecision(bot, observation, recent, attempt) {
     }
     if (!wood && !logStock) {
       const tree = observation.blocks.find(block => log.test(block.name));
-      return tree ? chooseFresh('mine', tree.name) : explore();
+      return tree ? chooseFresh('mine', 'logs') : explore();
     }
     if (!has('crafting_table') && !visible('crafting_table') && itemCount(planks) >= 4) return craft('crafting_table');
     if (has('crafting_table') && !visible('crafting_table')) return chooseFresh('place', 'crafting_table');
@@ -153,7 +153,7 @@ export function survivalDecision(bot, observation, recent, attempt) {
       if (woodRecipes[base]) return chooseFresh('craft', woodRecipes[base] + '_planks');
     }
     const tree = observation.blocks.find(block => log.test(block.name));
-    if (tree) return chooseFresh('mine', tree.name);
+    if (tree) return chooseFresh('mine', 'logs');
   }
 
   if (pick && dimension === 'overworld' && (swordGoal || bootsGoal)) {

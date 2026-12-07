@@ -30,6 +30,7 @@ export class AgentMemory {
     this.setbacks = new Map(saved?.setbacks);
     this.route = saved?.route ?? [];
     this.blockedRoutes = (saved?.blockedRoutes ?? []).slice(-24);
+    this.emptyScans = [];
   }
 
   checkpoint() {
@@ -52,6 +53,17 @@ export class AgentMemory {
     if (this.blockedRoutes.length > 24) this.blockedRoutes.shift();
   }
 
+  recentEmptyScan(dimension, position, resource, range, terrain, now = Date.now()) {
+    return this.emptyScans.some(scan => now - scan.at < 12_000 && scan.dimension === dimension &&
+      scan.terrain === terrain && scan.position.equals(position) && scan.range >= range &&
+      resource.ids.every(id => scan.ids.includes(id)));
+  }
+
+  rememberEmptyScan(dimension, position, resource, range, terrain, now = Date.now()) {
+    this.emptyScans.push({ dimension, position, resource: resource.name, ids: resource.ids, range, terrain, at: now });
+    if (this.emptyScans.length > 12) this.emptyScans.shift();
+  }
+
   observe({ dimension, blocks }) {
     for (const { name, position } of blocks) {
       if (!rememberedBlocks.test(name)) continue;
@@ -59,10 +71,13 @@ export class AgentMemory {
     }
   }
 
-  snapshot(dimension) {
+  snapshot(dimension, terrain) {
     const relevantFirst = map => [...map.values()].reverse().sort((a, b) =>
       Number(b.dimension === dimension) - Number(a.dimension === dimension));
-    return { landmarks: relevantFirst(this.landmarks).slice(0, 12), setbacks: relevantFirst(this.setbacks).slice(0, 8) };
+    const emptyScans = this.emptyScans.filter(scan => scan.dimension === dimension &&
+      (terrain === undefined || scan.terrain === terrain) && Date.now() - scan.at < 12_000);
+    return { landmarks: relevantFirst(this.landmarks).slice(0, 12), setbacks: relevantFirst(this.setbacks).slice(0, 8),
+      emptyScans: emptyScans.slice(-5).map(({ position, resource, range }) => ({ position: position.toArray(), resource, range })) };
   }
 
   record(action, before, after, result, success) {

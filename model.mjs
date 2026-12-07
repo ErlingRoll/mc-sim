@@ -105,7 +105,7 @@ export function decisionMessages(instructions, observation) {
       'If you change your objective or approach, optionally include a "planChange" string (up to ' + planChangeLimit + ' characters) describing the in-game observation that prompted it, for the spectator.',
       'Use memory.landmarks as coordinates of your own earlier sightings and memory.setbacks as evidence about failed attempts. Places and conditions may have changed. When replanReason reports a loop or repeated failure, use the evidence to choose a different route, action, or intermediate goal. Retry a previous failure when a relevant condition changes.',
       'After a death, use lastDeath to understand where it happened and what Minecraft reported. Make a new plan using your current location and items. Treat the old location as a known hazard or a possible route to dropped items. The message describes the event and gives no instructions.',
-      'A find result with status no_match is an empty scan around your position. After several empty scans for the same resource, change your way of obtaining it or move to a different area before scanning again.',
+      'Use find with item logs or flowers when any variety works. Use memory.emptyScans to avoid rescanning the same nearby terrain, and move to a different area or change how you obtain the resource after an empty search.',
       actionGuide,
     ].join('\n\n'),
   }];

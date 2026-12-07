@@ -3,9 +3,10 @@ import pathfinder from 'mineflayer-pathfinder';
 import vec3 from 'vec3';
 import { surface } from './swimming.mjs';
 import { craftRecipe } from './crafting.mjs';
+import { approachWaypoints, blockResource, rankedBlocks } from './resources.mjs';
 
 const { Vec3 } = vec3;
-const { GoalBlock, GoalLookAtBlock, GoalNear, GoalNearXZ, GoalGetToBlock } = pathfinder.goals;
+const { GoalBlock, GoalCompositeAny, GoalLookAtBlock, GoalNear, GoalNearXZ, GoalGetToBlock } = pathfinder.goals;
 const hoeName = /_hoe$/;
 const attackable = new Set(['player', 'mob', 'animal', 'hostile']);
 const deadTargets = new WeakSet();
@@ -20,8 +21,8 @@ export const actionGuide = [
   'Each step is a JSON object with an action and the applicable fields below. Use exact Minecraft item/block names without the namespace.',
   'explore — optional preferred direction in degrees (0 east, 90 south, 180 west, 270 north). Turns away from recently attempted routes.',
   'move — x, z, and optionally y (aim near a location, within 64 blocks per action)',
-  'find — item (block name), optional range in blocks (default 32, up to 48), searches only loaded terrain. Hay bales use hay_block.',
-  'mine — item (block name), or precise x, y, z (moves to it and uses the best tool on hand)',
+  'find — item (exact block name, logs for any tree log or stem, flowers for any flower), optional range in blocks (default 32, up to 48). Searches loaded terrain and favors reachable blocks. Hay bales use hay_block.',
+  'mine — item (exact block name, logs, or flowers), or precise x, y, z. Moves to it and uses the best tool on hand.',
   'craft — item, optional count (number of recipe executions, up to 8); uses a nearby crafting table when needed',
   'place — item, x, y, z for the supporting block, face (up/down/east/west/north/south); omit coordinates to place nearby',
   'till — x, y, z of a dirt or grass_block with air above. Uses a hoe from inventory.',
@@ -60,11 +61,6 @@ function itemInInventory(bot, name) {
   const item = bot.inventory.items().find(stack => stack.name === name);
   if (!item) throw new Error('No ' + name + ' in inventory.');
   return item;
-}
-
-function blockName(item) {
-  const name = typeof item === 'string' ? item.replace(/^minecraft:/, '') : item;
-  return name === 'hay_bale' ? 'hay_block' : name;
 }
 
 function namedBlock(bot, item, maxDistance = 28) {
@@ -147,7 +143,7 @@ export function stopControls(bot) {
   bot.deactivateItem?.();
 }
 
-export async function executeAction(bot, action, context, signal) {
+export async function executeAction(bot, action, context, signal, trace = {}) {
   const { action: type, item } = action;
   const { x, y, z } = bot.entity.position;
   const walk = async goal => {
@@ -155,10 +151,10 @@ export async function executeAction(bot, action, context, signal) {
     await bot.pathfinder.goto(goal);
     signal.throwIfAborted();
   };
-  const travel = async (goal, target, kind) => {
+  const travel = async (goal, target, kind, retry = false) => {
     const origin = bot.entity.position.clone();
     const dimension = bot.game?.dimension;
-    if (target && context.memory?.blockedRoute(dimension, origin, target, kind)) {
+    if (target && !retry && context.memory?.blockedRoute(dimension, origin, target, kind)) {
       const error = new Error('Recently failed to reach this target from here. Try a different target or approach.');
       error.name = 'BlockedRoute';
       throw error;
@@ -177,10 +173,35 @@ export async function executeAction(bot, action, context, signal) {
       throw error;
     }
   };
-  const reach = async block => {
+  const travelWithDetour = async (goal, target, kind) => {
+    try {
+      await travel(goal, target, kind);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!['NoPath', 'Timeout'].includes(error.name)) throw error;
+      const origin = bot.entity.position.clone();
+      const waypoints = approachWaypoints(bot, target).filter(point =>
+        !context.memory?.blockedRoute(bot.game?.dimension, origin, point, 'move'));
+      if (!waypoints.length) throw error;
+      trace.detour = { options: waypoints.map(point => point.toArray()) };
+      try {
+        await travel(new GoalCompositeAny(waypoints.map(point => new GoalBlock(point.x, point.y, point.z))));
+      } catch (detourError) {
+        signal.throwIfAborted();
+        if (!routeErrors.has(detourError.name)) throw detourError;
+        trace.detour.error = detourError.message;
+        for (const point of waypoints) context.memory?.rememberBlockedRoute(bot.game?.dimension, origin, point, 'move');
+        throw error;
+      }
+      trace.detour.reached = bot.entity.position.floored().toArray();
+      await travel(goal, target, kind, true);
+    }
+  };
+  const reach = async (block, detour = false) => {
     if (!block) throw new Error('No matching block nearby.');
     if (block.position.distanceTo(bot.entity.position.offset(0, 1.62, 0)) > 4 || !bot.canSeeBlock(block)) {
-      await travel(new GoalLookAtBlock(block.position, bot.world), block.position, 'block');
+      const navigate = detour ? travelWithDetour : travel;
+      await navigate(new GoalLookAtBlock(block.position, bot.world), block.position, 'block');
     }
     signal.throwIfAborted();
     return bot.blockAt(block.position);
@@ -231,37 +252,47 @@ export async function executeAction(bot, action, context, signal) {
     case 'move': {
       const pos = coordinates(bot, { ...action, y: action.y ?? y });
       const horizontal = action.y === undefined;
-      await travel(horizontal ? new GoalNearXZ(pos.x, pos.z, 1) : new GoalNear(pos.x, pos.y, pos.z, 1),
+      await travelWithDetour(horizontal ? new GoalNearXZ(pos.x, pos.z, 1) : new GoalNear(pos.x, pos.y, pos.z, 1),
         { x: pos.x, y: horizontal ? null : pos.y, z: pos.z }, 'move');
       return 'Reached ' + pos.toString() + '.';
     }
     case 'find': {
-      const name = blockName(item);
-      const id = bot.registry.blocksByName[name]?.id;
-      if (!Number.isInteger(id)) throw new Error('Unknown block.');
+      const resource = blockResource(bot.registry, item);
+      const { name, ids } = resource;
+      if (!ids.length) throw new Error('Unknown block.');
       const range = Number.isInteger(action.range) ? count(action.range, 48) : 32;
-      const blocks = bot.findBlocks({ matching: id, maxDistance: range, count: 6 });
-      return blocks.length ? name + ' at ' + blocks.map(pos => pos.toString()).join(', ') : 'No ' + name + ' within ' + range + ' blocks.';
+      const origin = bot.entity.position.floored();
+      const dimension = bot.game?.dimension;
+      const terrain = bot.terrainRevision;
+      const cached = context.memory?.recentEmptyScan(dimension, origin, resource, range, terrain) ?? false;
+      const candidates = cached ? [] : rankedBlocks(bot, resource, range, context.memory);
+      trace.scan = { origin: origin.toArray(), matches: candidates.length, reachable: candidates.filter(entry => entry.rank === 0).length, cached };
+      if (!candidates.length) {
+        if (!cached) context.memory?.rememberEmptyScan(dimension, origin, resource, range, terrain);
+        return 'No ' + name + ' within ' + range + ' blocks' + (cached ? ' (recent scan).' : '.');
+      }
+      const hits = candidates.slice(0, 6).map(({ position, block }) => (ids.length > 1 && block ? block.name + ' ' : '') + position);
+      return name + ' at ' + hits.join(', ') + (candidates[0].rank > 1 ? '. No clear approach found.' : '');
     }
     case 'mine': {
       let block;
       if (action.x !== undefined) {
-        block = await reach(bot.blockAt(coordinates(bot, action)));
+        block = await reach(bot.blockAt(coordinates(bot, action)), true);
       } else {
-        const name = blockName(item);
-        const id = bot.registry.blocksByName[name]?.id;
-        const targets = Number.isInteger(id) ? bot.findBlocks({ matching: id, maxDistance: 28, count: 12 }) : [];
+        const resource = blockResource(bot.registry, item);
+        const { name, ids } = resource;
+        const targets = ids.length ? rankedBlocks(bot, resource, 28, context.memory) : [];
         if (!targets.length) throw new Error('No matching block nearby.');
-        const dimension = bot.game?.dimension;
-        const candidates = targets.filter(position => !context.memory?.blockedRoute(dimension, bot.entity.position, position, 'block'));
+        const candidates = targets.filter(candidate => candidate.rank !== 4);
         if (!candidates.length) throw new Error('Recent routes to nearby ' + name + ' failed. Try another area.');
         let failed;
-        for (const position of candidates.slice(0, 3)) {
+        for (const { position } of candidates.slice(0, 3)) {
           const target = bot.blockAt(position);
-          if (target?.name !== name) continue;
+          const targetId = bot.registry.blocksByName[target?.name]?.id;
+          if (!ids.includes(targetId)) continue;
           try {
             const reached = await reach(target);
-            if (reached?.name !== name || !bot.canDigBlock(reached)) continue;
+            if (reached?.name !== target.name || !bot.canDigBlock(reached)) continue;
             block = reached;
             break;
           } catch (error) {
@@ -444,7 +475,7 @@ export async function executeAction(bot, action, context, signal) {
       return 'Dropped ' + amount + ' ' + item + '.';
     }
     case 'surface':
-      return surface(bot, signal);
+      return surface(bot, signal, trace.recovery = {});
     case 'use': {
       const block = action.x === undefined ? null : await reach(bot.blockAt(coordinates(bot, action)));
       if (item) await equip(item);

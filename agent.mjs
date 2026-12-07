@@ -73,6 +73,12 @@ export function openBot(agent, port, context) {
     viewDistance: minecraftViewDistance, logErrors: false, hideErrors: true, checkTimeoutInterval: 45_000,
   });
   bot.loadPlugin(pathfinder.pathfinder);
+  bot.terrainRevision = 0;
+  const terrainChanged = () => { bot.terrainRevision++; };
+  bot.on('chunkColumnLoad', terrainChanged).on('chunkColumnUnload', terrainChanged);
+  bot.on('blockUpdate', (previous, current) => {
+    if (previous?.type !== current?.type) terrainChanged();
+  });
   let view = 0;
   let life = new AbortController();
   let ChatMessage;
@@ -205,12 +211,16 @@ function observation(bot, agent, context, previous) {
   };
 }
 
-async function act(bot, action, context, phaseSignal) {
+async function act(bot, action, context, phaseSignal, trace) {
   const movement = new AbortController();
   const air = action.action === 'surface' ? null : watchAir(bot, phaseSignal,
     stationaryActions.has(action.action) && context.stayAfloat?.());
   const timeout = action.action === 'surface' ? 10_000 : action.action === 'build_nether_portal' ? 55_000 : 18_000;
-  const signal = AbortSignal.any([air?.signal ?? phaseSignal, movement.signal, AbortSignal.timeout(timeout)]);
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(new DOMException(
+    action.action === 'surface' ? 'Surface recovery timed out.' : 'The operation was aborted due to timeout', 'TimeoutError',
+  )), timeout);
+  const signal = AbortSignal.any([air?.signal ?? phaseSignal, movement.signal, deadline.signal]);
   const travelling = action.action === 'move' || action.action === 'explore';
   let movementTicks = 0;
   let position = bot.entity.position.clone();
@@ -233,8 +243,9 @@ async function act(bot, action, context, phaseSignal) {
   signal.addEventListener('abort', interrupt, { once: true });
   try {
     signal.throwIfAborted();
-    return await Promise.race([executeAction(bot, action, context, signal), interrupted]);
+    return await Promise.race([executeAction(bot, action, context, signal, trace), interrupted]);
   } finally {
+    clearTimeout(timer);
     air?.close();
     if (travelling) bot.off('physicsTick', checkMovement);
     signal.removeEventListener('abort', cancel);
@@ -245,10 +256,11 @@ async function act(bot, action, context, phaseSignal) {
 
 async function runAction(bot, action, context, phaseSignal, attempt, step) {
   const started = performance.now();
+  const trace = {};
   let result;
   let success = false;
   try {
-    result = await act(bot, action, context, phaseSignal);
+    result = await act(bot, action, context, phaseSignal, trace);
     success = true;
   } catch (error) {
     result = error.message || 'Action interrupted.';
@@ -259,6 +271,7 @@ async function runAction(bot, action, context, phaseSignal, attempt, step) {
   context.record('agent-action', {
     attempt, step, action: loggedAction(action), durationMs: Math.round(performance.now() - started),
     status, result,
+    ...(Object.keys(trace).length ? { trace } : {}),
   });
   return { success, result, status };
 }
@@ -336,7 +349,7 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
       view = bot.cameraView;
       state = observation(bot, agent, context, recent);
       memory.observe(state);
-      state.memory = memory.snapshot(state.dimension);
+      state.memory = memory.snapshot(state.dimension, bot.terrainRevision);
       state.replanReason = reason;
       if (modelStrategy) state.strategy = modelStrategy;
       if (modelObjective) state.objective = modelObjective;
