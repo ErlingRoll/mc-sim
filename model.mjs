@@ -8,6 +8,18 @@ const strategyLimit = 180;
 const objectiveLimit = 100;
 const planChangeLimit = 120;
 const planLimit = 4;
+const extraGoalInstructions = {
+  obtain_log: 'For obtain_log, get any log or stem into your inventory. Break it and pick it up.',
+  craft_crafting_table: 'For craft_crafting_table, craft a crafting_table from four planks.',
+  defeat_zombie: 'For defeat_zombie, deliver the killing blow to a regular zombie.',
+  craft_campfire: 'For craft_campfire, craft a campfire from three matching logs, three sticks, and coal.',
+  equip_shield: 'For equip_shield, equip a shield in the off-hand slot. Its recipe uses six planks and one iron ingot.',
+  fill_water_bucket: 'For fill_water_bucket, use an empty bucket on a water source block to fill it.',
+  obtain_emerald: 'For obtain_emerald, acquire an emerald. Emerald ore in mountainous areas needs an iron pickaxe or better.',
+  equip_iron_armor: 'For equip_iron_armor, wear an iron helmet, chestplate, leggings, and boots at the same time.',
+  obtain_blaze_rod: 'For obtain_blaze_rod, kill a blaze and collect its rod. Blazes can be found in Nether fortresses.',
+  craft_eye_of_ender: 'For craft_eye_of_ender, craft an ender_eye from an ender pearl and blaze powder.',
+};
 
 export function openAIFromEnvironment(env = process.env) {
   const key = env.MC_SIM_OPENAI_API_KEY?.trim() || env.OPENAI_API_KEY?.trim();
@@ -85,6 +97,7 @@ export function decisionMessages(instructions, observation) {
       ] : []),
       'PvP status is off when player combat is disabled for the entire run, grace when it will be enabled after remainingSeconds of active play, or active when it is enabled. Use grace to prepare, coordinate or avoid confrontation as your goals and instructions suggest. Only attack another player when PvP is active.',
       'For the diamond goal, acquire a diamond in your inventory. For bread, actually eat bread when hungry. For enemy_kill, defeat a player from a rival team after PvP activates.',
+      ...Object.entries(extraGoalInstructions).filter(([goal]) => observation.pendingGoals?.includes(goal)).map(([, instruction]) => instruction),
       ...(observation.pendingGoals?.includes('craft_iron_sword') ? [
         'For craft_iron_sword, personally craft an iron_sword using two iron ingots and one stick at a crafting table.',
       ] : []),

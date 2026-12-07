@@ -20,6 +20,95 @@ async function until(predicate, description, timeout = 15_000) {
   assert.fail('Timed out: ' + description);
 }
 
+test('the ten additional goals are awarded for their Minecraft actions', { timeout: 150_000 }, async t => {
+  const input = structuredClone(defaults);
+  input.goals = ['obtain_log', 'craft_crafting_table', 'defeat_zombie', 'craft_campfire', 'equip_shield',
+    'fill_water_bucket', 'obtain_emerald', 'equip_iron_armor', 'obtain_blaze_rod', 'craft_eye_of_ender'];
+  input.teams = [input.teams[0]];
+  input.teams[0].agents.pop();
+  input.world = { mode: 'seeded', seed: '6040928' };
+  const fixture = createServer((request, response) => {
+    request.resume();
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ choices: [{ message: { content: '{"action":"wait"}' } }] }));
+  }).listen(0, '127.0.0.1');
+  await once(fixture, 'listening');
+  const stateDir = await mkdtemp(join(tmpdir(), 'mc-sim-twenty-goals-'));
+  const run = new Run(readConfig(input, { modelReady: true }), {
+    port: Number(process.env.MC_SIM_TEST_PORT || '25579'), stateDir,
+    model: { name: 'fictional', url: new URL('http://127.0.0.1:' + fixture.address().port + '/chat/completions') },
+  });
+  t.after(async () => {
+    await run.exclusive(() => run.finish('stopped'));
+    await new Promise(resolve => fixture.close(resolve));
+  });
+  await run.start();
+  assert.equal(run.phase, 'running', run.error);
+  const [cedar] = [...run.bots.values()];
+  const progress = run.teams[0].progress;
+  const act = action => executeAction(cedar, action, {}, AbortSignal.timeout(16_000));
+  const has = name => cedar.inventory.items().some(item => item.name === name);
+  const position = point => [point.x, point.y, point.z].join(' ');
+  await run.minecraft.batch([
+    'gamerule doMobSpawning false',
+    'gamerule doDaylightCycle false',
+    'time set midnight',
+    'execute at SimAgent1 run fill ~-6 180 ~-6 ~6 180 ~6 minecraft:stone',
+    'execute at SimAgent1 run tp SimAgent1 ~ 181 ~',
+    'execute at SimAgent1 run setblock ~ ~ ~2 minecraft:crafting_table',
+    ...Object.entries({
+      oak_planks: 4, crafting_table: 1, campfire: 1, ender_eye: 1, water_bucket: 1, bucket: 1,
+      shield: 1, iron_helmet: 1, iron_chestplate: 1, iron_leggings: 1, iron_boots: 1,
+      stick: 3, coal: 1, blaze_powder: 1, ender_pearl: 1, iron_sword: 1,
+    }).map(([item, count]) => 'give SimAgent1 minecraft:' + item + ' ' + count),
+  ]);
+  await until(() => cedar.entity.position.y === 181 && has('ender_pearl'), 'arena and starting items');
+  assert.deepEqual(progress, {});
+  const arena = cedar.entity.position.floored().offset(0.5, 0, 0.5);
+
+  await run.minecraft.batch(['give SimAgent1 minecraft:birch_wood 3', 'give SimAgent1 minecraft:emerald',
+    'give SimAgent1 minecraft:blaze_rod']);
+  await until(() => progress.obtain_log && progress.obtain_emerald && progress.obtain_blaze_rod, 'resource goals');
+  for (const [item, goal] of [['crafting_table', 'craft_crafting_table'], ['campfire', 'craft_campfire'], ['ender_eye', 'craft_eye_of_ender']]) {
+    assert.equal(progress[goal], undefined);
+    await act({ action: 'craft', item });
+    await until(() => progress[goal], goal);
+  }
+
+  await act({ action: 'equip', item: 'shield', slot: 'hand' });
+  assert.equal(progress.equip_shield, undefined);
+  await act({ action: 'equip', item: 'shield', slot: 'off-hand' });
+  await until(() => progress.equip_shield, 'shield equipped in the off hand');
+  for (const [item, slot] of [
+    ['iron_helmet', 'head'], ['iron_chestplate', 'torso'], ['iron_leggings', 'legs'], ['iron_boots', 'feet'],
+  ]) {
+    assert.equal(progress.equip_iron_armor, undefined);
+    await act({ action: 'equip', item, slot });
+  }
+  await until(() => progress.equip_iron_armor, 'all four iron armor pieces equipped');
+
+  const water = arena.floored().offset(2, -1, 0);
+  await run.minecraft.batch(['setblock ' + position(water) + ' minecraft:water',
+    'tp SimAgent1 ' + position(arena.offset(1, 0, 0))]);
+  await until(() => cedar.blockAt(water)?.name === 'water', 'water source is present');
+  await act({ action: 'use', item: 'bucket', x: water.x, y: water.y, z: water.z });
+  await until(() => progress.fill_water_bucket, 'filled the water bucket');
+
+  const defeat = async name => {
+    await run.minecraft.batch(['summon minecraft:' + name + ' ' + position(arena.offset(0, 0, -2)) + ' {NoAI:1b,Health:1.0f}']);
+    let target;
+    await until(() => target = Object.values(cedar.entities).find(entity => entity.name === name), name + ' appeared');
+    await act({ action: 'attack', entity: target.id });
+    await until(() => !cedar.entities[target.id], name + ' removed after the attack');
+  };
+  await defeat('husk');
+  assert.equal(progress.defeat_zombie, undefined);
+  await defeat('zombie');
+  await until(() => progress.defeat_zombie, 'defeated a zombie');
+  assert.deepEqual(Object.keys(progress).sort(), [...input.goals].sort());
+  assert.ok(Object.values(progress).every(hit => hit.agent === 'Cedar'));
+});
+
 test('Minecraft confirms sword crafting, boots in the feet slot, and fatal iron golem damage', { timeout: 120_000 }, async t => {
   const input = structuredClone(defaults);
   input.goals = ['craft_iron_sword', 'equip_gold_boots', 'die_to_iron_golem'];

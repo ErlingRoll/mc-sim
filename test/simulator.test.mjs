@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import vec3 from 'vec3';
-import { defaults, minecraftSeed, readConfig } from '../config.mjs';
+import { defaults, goalFlags, minecraftSeed, readConfig } from '../config.mjs';
 import { decisionMessages, modelDecision, modelFromEnvironment, openAIFromEnvironment, selectController } from '../model.mjs';
 import { ActiveClock, Run, observedGoals } from '../run.mjs';
 import { survivalDecision } from '../strategy.mjs';
@@ -394,6 +394,41 @@ test('the new survival goals work alone and the built-in policy pursues each one
   }), { action: 'mine', item: 'deepslate_gold_ore' });
   assert.deepEqual(decide('die_to_iron_golem', { nearby: [{ name: 'iron_golem', id: 7 }] }),
     { action: 'attack', entity: 7 });
+});
+
+test('all twenty goals can be selected and the built-in policy can act on the new goals', () => {
+  const input = config();
+  input.goals = Object.keys(goalFlags);
+  input.pvp.enabled = true;
+  assert.equal(input.goals.length, 20);
+  assert.deepEqual(readConfig(input).goals, input.goals);
+  const state = {
+    items: {}, nearby: [], blocks: [], chatChannels: [], teammates: [], dimension: 'overworld',
+    health: 20, food: 20, pvp: { status: 'off' },
+  };
+  const cases = {
+    obtain_log: [{ blocks: [{ name: 'oak_log' }] }, { action: 'mine', item: 'oak_log' }],
+    craft_crafting_table: [{ items: { oak_planks: 4 } }, { action: 'craft', item: 'crafting_table' }],
+    defeat_zombie: [{ nearby: [{ id: 8, name: 'zombie' }] }, { action: 'attack', entity: 8 }],
+    craft_campfire: [{
+      items: { oak_log: 3, stick: 3, coal: 1 }, blocks: [{ name: 'crafting_table' }],
+    }, { action: 'craft', item: 'campfire' }],
+    equip_shield: [{ items: { shield: 1 } }, { action: 'equip', item: 'shield', slot: 'off-hand' }],
+    fill_water_bucket: [{
+      items: { bucket: 1 }, blocks: [{ name: 'water', properties: { level: '0' }, position: [4, 63, 5] }],
+    }, { action: 'use', item: 'bucket', x: 4, y: 63, z: 5 }],
+    obtain_emerald: [{
+      items: { iron_pickaxe: 1 }, blocks: [{ name: 'emerald_ore' }],
+    }, { action: 'mine', item: 'emerald_ore' }],
+    equip_iron_armor: [{ items: { iron_helmet: 1 } }, { action: 'equip', item: 'iron_helmet', slot: 'head' }],
+    obtain_blaze_rod: [{
+      dimension: 'the_nether', nearby: [{ id: 10, name: 'blaze' }],
+    }, { action: 'attack', entity: 10 }],
+    craft_eye_of_ender: [{ items: { ender_pearl: 1, blaze_powder: 1 } }, { action: 'craft', item: 'ender_eye' }],
+  };
+  for (const [goal, [world, expected]] of Object.entries(cases)) {
+    assert.deepEqual(survivalDecision({}, { ...state, ...world, pendingGoals: [goal] }, [], 2), expected, goal);
+  }
 });
 
 test('built-in agents eat bread and mine diamond ore when those are the goals', () => {

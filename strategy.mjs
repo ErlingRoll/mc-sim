@@ -4,6 +4,12 @@ const flowerItems = new Set(flowers);
 const log = /(?:_log|_stem)$/;
 const planks = /_planks$/;
 const foodMobs = new Set(['pig', 'cow', 'chicken', 'sheep', 'rabbit', 'cod', 'salmon']);
+const ironArmor = [
+  ['head', 'iron_helmet', 5],
+  ['torso', 'iron_chestplate', 8],
+  ['legs', 'iron_leggings', 7],
+  ['feet', 'iron_boots', 4],
+];
 const woodRecipes = { oak: 'oak', birch: 'birch', spruce: 'spruce', jungle: 'jungle',
   acacia: 'acacia', dark_oak: 'dark_oak', mangrove: 'mangrove', cherry: 'cherry',
   pale_oak: 'pale_oak', crimson: 'crimson', warped: 'warped' };
@@ -36,13 +42,33 @@ export function survivalDecision(bot, observation, recent, attempt) {
         craft_iron_sword: 'crafting an iron sword', equip_gold_boots: 'equipping golden boots',
         die_to_iron_golem: 'dying to an iron golem',
         give_flower: 'giving a rival a flower',
+        obtain_log: 'a log', craft_crafting_table: 'crafting a table', defeat_zombie: 'defeating a zombie',
+        craft_campfire: 'crafting a campfire', equip_shield: 'equipping a shield', fill_water_bucket: 'filling a water bucket',
+        obtain_emerald: 'an emerald', equip_iron_armor: 'wearing iron armor', obtain_blaze_rod: 'a blaze rod',
+        craft_eye_of_ender: 'crafting an Eye of Ender',
       })[goal]).join(', ') + '.' : 'I completed the selected goals.',
     });
   }
   if (pendingGoals.includes('bread') && food < 20 && has('bread')) return chooseFresh('eat', 'bread');
   const swordGoal = pendingGoals.includes('craft_iron_sword');
   const bootsGoal = pendingGoals.includes('equip_gold_boots');
+  const shieldGoal = pendingGoals.includes('equip_shield');
+  const bucketGoal = pendingGoals.includes('fill_water_bucket');
+  const emeraldGoal = pendingGoals.includes('obtain_emerald');
+  const tableGoal = pendingGoals.includes('craft_crafting_table');
+  const campfireGoal = pendingGoals.includes('craft_campfire');
+  const armorPiece = pendingGoals.includes('equip_iron_armor') && ironArmor.find(([slot, item]) =>
+    bot.inventory?.slots?.[bot.getEquipmentDestSlot(slot)]?.name !== item);
   if (bootsGoal && has('golden_boots')) return choose('equip', 'golden_boots', { slot: 'feet' });
+  if (shieldGoal && has('shield')) return choose('equip', 'shield', { slot: 'off-hand' });
+  if (armorPiece && has(armorPiece[1])) return choose('equip', armorPiece[1], { slot: armorPiece[0] });
+  if (bucketGoal && has('bucket')) {
+    const water = observation.blocks.find(block => block.name === 'water' && Number(block.properties?.level) === 0);
+    if (water) {
+      const [x, y, z] = water.position;
+      if (last?.action !== 'use' || last.item !== 'bucket' || last.success) return choose('use', 'bucket', { x, y, z });
+    }
+  }
   if (pendingGoals.length === 1 && pendingGoals.includes('die_to_iron_golem')) {
     const golem = nearby.find(entity => entity.name === 'iron_golem');
     return golem ? attack(golem) : explore();
@@ -57,6 +83,10 @@ export function survivalDecision(bot, observation, recent, attempt) {
   const hungry = food < 11 && nearby.find(entity => foodMobs.has(entity.name) && entity.distance < 15);
   if (hungry) return attack(hungry);
   if (last?.action === 'attack' && !last.success) return explore();
+  if (pendingGoals.includes('defeat_zombie')) {
+    const zombie = nearby.find(entity => entity.name === 'zombie');
+    if (zombie) return attack(zombie);
+  }
 
   if (pendingGoals.includes('give_flower')) {
     const justDropped = recent.slice(-3).some(step => step.action === 'drop' && flowerItems.has(step.item) && step.success);
@@ -95,11 +125,31 @@ export function survivalDecision(bot, observation, recent, attempt) {
     }
   }
 
-  const netherGoal = pendingGoals.includes('nether') || pendingGoals.includes('end');
-  if (dimension === 'overworld' && netherGoal && visible('nether_portal') && (!has('blaze_rod') || pendingGoals.includes('nether'))) {
+  const eyeGoal = pendingGoals.includes('craft_eye_of_ender');
+  const endGoal = pendingGoals.includes('end');
+  const hasBlazeMaterial = has('blaze_rod') || has('blaze_powder');
+  const needsBlaze = pendingGoals.includes('obtain_blaze_rod') || (eyeGoal && !hasBlazeMaterial);
+  const netherGoal = pendingGoals.includes('nether') || endGoal || needsBlaze;
+  if (dimension === 'overworld' && netherGoal && visible('nether_portal') &&
+    (pendingGoals.includes('nether') || needsBlaze || (!hasBlazeMaterial && !has('ender_eye')))) {
     return chooseFresh('enter_portal', 'nether_portal');
   }
   if (pendingGoals.includes('end') && visible('end_portal')) return chooseFresh('enter_portal', 'end_portal');
+
+  if (dimension === 'the_nether' && (endGoal || needsBlaze)) {
+    const target = nearby.find(entity => entity.name === 'blaze' || entity.name === 'enderman' && !has('ender_pearl'));
+    if (target) return attack(target);
+    if ((items.blaze_rod ?? 0) >= 6 && visible('nether_portal')) return chooseFresh('enter_portal', 'nether_portal');
+  }
+  if ((eyeGoal || endGoal) && hasBlazeMaterial) {
+    if (!has('blaze_powder')) return craft('blaze_powder');
+    if (has('ender_pearl')) return craft('ender_eye');
+    const enderman = nearby.find(entity => entity.name === 'enderman');
+    if (enderman) return attack(enderman);
+    if (eyeGoal && !endGoal && dimension === 'the_nether' && visible('nether_portal')) {
+      return chooseFresh('enter_portal', 'nether_portal');
+    }
+  }
 
   if (pendingGoals.includes('bread') && !has('bread')) {
     if ((items.wheat ?? 0) >= 3) {
@@ -119,23 +169,44 @@ export function survivalDecision(bot, observation, recent, attempt) {
   const logStock = stack(log);
   const wood = stack(planks);
   const pick = stack(/_pickaxe$/);
-  const swordReady = swordGoal && (items.iron_ingot ?? 0) >= 2;
+  const plankCount = itemCount(planks);
+  const stickCount = items.stick ?? 0;
+  const ironCount = items.iron_ingot ?? 0;
+  const ironNeed = Math.max(swordGoal ? 2 : 0, shieldGoal ? 1 : 0, bucketGoal && !has('bucket') ? 3 : 0, armorPiece?.[2] ?? 0);
+  const swordReady = swordGoal && ironCount >= 2;
   const bootsReady = bootsGoal && (items.gold_ingot ?? 0) >= 4;
-  const needsGoldPick = bootsGoal && (items.gold_ingot ?? 0) + (items.raw_gold ?? 0) < 4 &&
+  const needsGoldOre = bootsGoal && (items.gold_ingot ?? 0) + (items.raw_gold ?? 0) < 4;
+  const needsIronPick = (needsGoldOre || emeraldGoal) &&
     !stack(/^(iron|diamond|netherite)_pickaxe$/);
-  const ironPickReady = needsGoldPick && (items.iron_ingot ?? 0) >= 3;
-  const needsStonePick = (swordGoal || needsGoldPick) && pick === 'wooden_pickaxe';
+  const ironPickReady = needsIronPick && ironCount >= 3;
+  const needsStonePick = (ironCount < ironNeed || needsIronPick) && pick === 'wooden_pickaxe';
   const table = visible('crafting_table');
+  if (tableGoal && plankCount >= 4) return chooseFresh('craft', 'crafting_table');
+  const campfireLogs = Object.entries(items).some(([name, amount]) => log.test(name) && amount >= 3);
+  const campfireReady = campfireGoal && has('coal') && campfireLogs && stickCount >= 3;
   if (table) {
     if (swordReady && has('stick')) return chooseFresh('craft', 'iron_sword');
     if (bootsReady) return chooseFresh('craft', 'golden_boots');
-    if (ironPickReady && (items.stick ?? 0) >= 2) return chooseFresh('craft', 'iron_pickaxe');
-    if (needsStonePick && (items.cobblestone ?? 0) >= 3 && (items.stick ?? 0) >= 2) return chooseFresh('craft', 'stone_pickaxe');
+    if (ironPickReady && stickCount >= 2) return chooseFresh('craft', 'iron_pickaxe');
+    if (needsStonePick && (items.cobblestone ?? 0) >= 3 && stickCount >= 2) return chooseFresh('craft', 'stone_pickaxe');
+    if (campfireReady) return chooseFresh('craft', 'campfire');
+    if (shieldGoal && ironCount && plankCount >= 6) return chooseFresh('craft', 'shield');
+    if (bucketGoal && !has('bucket') && ironCount >= 3) return chooseFresh('craft', 'bucket');
+    if (armorPiece && ironCount >= armorPiece[2]) return chooseFresh('craft', armorPiece[1]);
   }
-  const needsSticks = (swordReady && !has('stick')) || ((ironPickReady || needsStonePick) && (items.stick ?? 0) < 2);
-  if (needsSticks && itemCount(planks) >= 2) return craft('stick');
-  const needsTable = (swordReady || bootsReady || ironPickReady || needsStonePick) && !table;
-  if (!pick || needsTable || needsSticks || attempt % 11 === 0 && !wood && !logStock) {
+  const needsSticks = (swordReady && !stickCount) || ((ironPickReady || needsStonePick) && stickCount < 2) ||
+    (campfireGoal && stickCount < 3);
+  if (needsSticks && plankCount >= 2) return craft('stick');
+  const needsFurnace = (ironNeed > ironCount && has('raw_iron') || bootsGoal && has('raw_gold') && !bootsReady) &&
+    !has('furnace') && !visible('furnace');
+  const needsTable = !table && (swordReady || bootsReady || ironPickReady || needsStonePick || campfireReady || needsFurnace ||
+    (ironNeed > 0 && ironCount >= ironNeed));
+  const needsPlanks = (shieldGoal && plankCount < 6) || (tableGoal && plankCount < 4) || (needsSticks && plankCount < 2);
+  const tree = observation.blocks.find(block => log.test(block.name));
+  if (tree && ((!logStock && pendingGoals.includes('obtain_log')) || (campfireGoal && !campfireLogs))) {
+    return chooseFresh('mine', tree.name);
+  }
+  if (!pick || needsTable || needsPlanks || attempt % 11 === 0 && !wood && !logStock) {
     if (!wood && logStock) {
       const base = logStock.replace(/^stripped_/, '').replace(log, '');
       if (woodRecipes[base]) return chooseFresh('craft', woodRecipes[base] + '_planks');
@@ -148,7 +219,7 @@ export function survivalDecision(bot, observation, recent, attempt) {
     if (has('crafting_table') && !visible('crafting_table')) return chooseFresh('place', 'crafting_table');
     if (!has('stick') && itemCount(planks) >= 2) return craft('stick');
     if (!pick && itemCount(planks) >= 3 && (items.stick ?? 0) >= 2 && visible('crafting_table')) return chooseFresh('craft', 'wooden_pickaxe');
-    if (logStock && itemCount(planks) < 3) {
+    if (logStock && (needsPlanks || plankCount < 3)) {
       const base = logStock.replace(/^stripped_/, '').replace(log, '');
       if (woodRecipes[base]) return chooseFresh('craft', woodRecipes[base] + '_planks');
     }
@@ -156,10 +227,14 @@ export function survivalDecision(bot, observation, recent, attempt) {
     if (tree) return chooseFresh('mine', 'logs');
   }
 
-  if (pick && dimension === 'overworld' && (swordGoal || bootsGoal)) {
+  if (pick && dimension === 'overworld' && (ironNeed || needsIronPick || bootsGoal || emeraldGoal || campfireGoal)) {
     if (needsStonePick && visible('stone')) return chooseFresh('mine', 'stone');
-    const needsIron = (swordGoal && !swordReady) || (needsGoldPick && !ironPickReady);
-    const metal = needsIron ? 'iron' : bootsGoal && !bootsReady && !needsGoldPick ? 'gold' : null;
+    const emerald = observation.blocks.find(block => /^(deepslate_)?emerald_ore$/.test(block.name));
+    if (emeraldGoal && emerald && !needsIronPick) return chooseFresh('mine', emerald.name);
+    const coalOre = observation.blocks.find(block => /^(deepslate_)?coal_ore$/.test(block.name));
+    if (campfireGoal && !has('coal') && coalOre) return chooseFresh('mine', coalOre.name);
+    const needsIron = ironCount < ironNeed || (needsIronPick && !ironPickReady);
+    const metal = needsIron ? 'iron' : bootsGoal && !bootsReady && !needsIronPick ? 'gold' : null;
     if (metal) {
       const raw = 'raw_' + metal;
       const ore = observation.blocks.find(block => block.name === metal + '_ore' || block.name === 'deepslate_' + metal + '_ore');
@@ -170,33 +245,23 @@ export function survivalDecision(bot, observation, recent, attempt) {
         if (has('furnace') && !visible('furnace')) return chooseFresh('place', 'furnace');
         if (table && (items.cobblestone ?? 0) >= 8 && !visible('furnace')) return chooseFresh('craft', 'furnace');
         if ((items.cobblestone ?? 0) < 8 && visible('stone') && !visible('furnace')) return chooseFresh('mine', 'stone');
-        const coal = observation.blocks.find(block => /^(deepslate_)?coal_ore$/.test(block.name));
-        if (!fuel && coal) return chooseFresh('mine', coal.name);
+        if (!fuel && coalOre) return chooseFresh('mine', coalOre.name);
       }
     }
   }
 
-  if (dimension === 'the_nether' && pendingGoals.includes('end')) {
-    const target = nearby.find(entity => entity.name === 'blaze' || entity.name === 'enderman' && !has('ender_pearl'));
-    if (target) return attack(target);
-    if ((items.blaze_rod ?? 0) >= 6 && visible('nether_portal')) return chooseFresh('enter_portal', 'nether_portal');
-  }
   if (pendingGoals.includes('trident')) {
     const drowned = nearby.find(entity => entity.name === 'drowned');
     if (drowned) return attack(drowned);
     if (nearby.some(entity => ['cod', 'salmon', 'squid', 'dolphin', 'tropical_fish'].includes(entity.name)) && attempt % 3 === 0) return explore();
   }
-  if (pendingGoals.includes('end') && has('blaze_rod')) {
-    if (!has('blaze_powder')) return craft('blaze_powder');
-    if (has('ender_pearl') && has('blaze_powder')) return craft('ender_eye');
-    const enderman = nearby.find(entity => entity.name === 'enderman');
-    if (enderman) return attack(enderman);
+  if (endGoal && has('ender_eye')) {
     const frame = observation.blocks.find(block => block.name === 'end_portal_frame' && block.properties?.eye === false);
-    if (frame && has('ender_eye')) {
+    if (frame) {
       const [x, y, z] = frame.position;
       return choose('use', 'ender_eye', { x, y, z });
     }
-    if (has('ender_eye') && dimension === 'overworld') {
+    if (dimension === 'overworld') {
       const reading = recent.findLast(step => step.action === 'track_eye');
       const heading = reading?.result.match(/Eye heading (\d+)/);
       if (!reading || attempt % 12 === 0) return chooseFresh('track_eye', undefined);

@@ -2,15 +2,25 @@ import { randomBytes } from 'node:crypto';
 
 export const goalFlags = {
   // Display order for Setup and the Monitor, from easiest to hardest in a fresh survival run.
+  obtain_log: 'Obtain a log',
+  craft_crafting_table: 'Craft a crafting table',
   bread: 'Eat bread',
   give_flower: 'Give a flower to a rival',
+  defeat_zombie: 'Defeat a zombie',
+  craft_campfire: 'Craft a campfire',
   craft_iron_sword: 'Craft an iron sword',
   die_to_iron_golem: 'Die to an iron golem',
+  equip_shield: 'Equip a shield in the off hand',
+  fill_water_bucket: 'Fill a water bucket',
   equip_gold_boots: 'Equip golden boots',
   diamond: 'Obtain a diamond',
+  obtain_emerald: 'Obtain an emerald',
   enemy_kill: 'Kill an enemy player',
+  equip_iron_armor: 'Wear a full set of iron armor',
   nether: 'Enter the Nether',
+  obtain_blaze_rod: 'Obtain a blaze rod',
   trident: 'Obtain a trident',
+  craft_eye_of_ender: 'Craft an Eye of Ender',
   end: 'Enter the End',
 };
 

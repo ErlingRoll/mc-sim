@@ -34,7 +34,7 @@ export const actionGuide = [
   'collect — entity ID of a dropped item, or omit to collect nearest; verifies pickup',
   'drop — item and optional count (default 1), tosses into the world where anyone nearby can collect it',
   'surface — swim up to breathe when underwater',
-  'use — optional item and optional x,y,z (right-click item or use it on block)',
+  'use — optional item and optional x,y,z (right-click item or use it on block, such as a bucket on a water source)',
   'track_eye — throw an Eye of Ender and estimate its heading toward a stronghold',
   'enter_portal — optional item, either nether_portal or end_portal',
   'build_nether_portal — uses ten obsidian and flint and steel from inventory, on level ground',
@@ -477,7 +477,32 @@ export async function executeAction(bot, action, context, signal, trace = {}) {
     case 'surface':
       return surface(bot, signal, trace.recovery = {});
     case 'use': {
-      const block = action.x === undefined ? null : await reach(bot.blockAt(coordinates(bot, action)));
+      const target = action.x === undefined ? null : bot.blockAt(coordinates(bot, action));
+      if (item === 'bucket' && target?.name === 'water' && Number(target.getProperties().level) === 0) {
+        const point = target.position.offset(0.5, 0.5, 0.5);
+        if (point.distanceTo(bot.entity.position.offset(0, 1.62, 0)) > 4) {
+          await travel(new GoalNear(point.x, point.y, point.z, 2), target.position, 'block');
+        }
+        const filled = bot.registry.itemsByName.water_bucket.id;
+        const before = bot.inventory.count(filled, null);
+        await equip(item);
+        await bot.lookAt(point, true);
+        signal.throwIfAborted();
+        // An empty bucket fills through item use, which raycasts against source water.
+        bot.activateItem();
+        try {
+          const deadline = performance.now() + 2000;
+          while (bot.inventory.count(filled, null) <= before && performance.now() < deadline) {
+            await delay(50, undefined, { signal });
+          }
+          signal.throwIfAborted();
+          if (bot.inventory.count(filled, null) <= before) throw new Error('Minecraft did not confirm a filled water bucket.');
+          return 'Filled a water bucket.';
+        } finally {
+          bot.deactivateItem();
+        }
+      }
+      const block = action.x === undefined ? null : await reach(target);
       if (item) await equip(item);
       if (block) await bot.activateBlock(block);
       else {

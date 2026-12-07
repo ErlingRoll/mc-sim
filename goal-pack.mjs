@@ -7,21 +7,44 @@ const packFormat = 61; // Minecraft Java 1.21.4
 const namespace = 'mc_sim';
 const teamScore = 'mcsim_team';
 const ironGolem = { type: 'minecraft:iron_golem' };
-const individualCriteria = {
-  bread: { ate: { trigger: 'minecraft:consume_item', conditions: { item: { items: 'minecraft:bread' } } } },
-  craft_iron_sword: { crafted: { trigger: 'minecraft:recipe_crafted', conditions: { recipe_id: 'minecraft:iron_sword' } } },
-  equip_gold_boots: {
-    equipped: {
-      trigger: 'minecraft:tick',
-      conditions: { player: { equipment: { feet: { items: 'minecraft:golden_boots' } } } },
-    },
+const craftRecipe = recipe => ({
+  crafted: { trigger: 'minecraft:recipe_crafted', conditions: { recipe_id: 'minecraft:' + recipe } },
+});
+const obtainItem = items => ({
+  obtained: { trigger: 'minecraft:inventory_changed', conditions: { items: [{ items }] } },
+});
+const wearItems = slots => ({
+  equipped: {
+    trigger: 'minecraft:tick',
+    conditions: { player: { equipment: Object.fromEntries(Object.entries(slots).map(([slot, item]) =>
+      [slot, { items: 'minecraft:' + item }])) } },
   },
+});
+
+const individualCriteria = {
+  obtain_log: obtainItem('#minecraft:logs'),
+  craft_crafting_table: craftRecipe('crafting_table'),
+  bread: { ate: { trigger: 'minecraft:consume_item', conditions: { item: { items: 'minecraft:bread' } } } },
+  defeat_zombie: {
+    killed: { trigger: 'minecraft:player_killed_entity', conditions: { entity: { type: 'minecraft:zombie' } } },
+  },
+  craft_campfire: craftRecipe('campfire'),
+  craft_iron_sword: craftRecipe('iron_sword'),
   die_to_iron_golem: {
     killed: {
       trigger: 'minecraft:entity_killed_player',
       conditions: { entity: ironGolem, killing_blow: { direct_entity: ironGolem } },
     },
   },
+  equip_shield: wearItems({ offhand: 'shield' }),
+  fill_water_bucket: {
+    filled: { trigger: 'minecraft:filled_bucket', conditions: { item: { items: 'minecraft:water_bucket' } } },
+  },
+  equip_gold_boots: wearItems({ feet: 'golden_boots' }),
+  obtain_emerald: obtainItem('minecraft:emerald'),
+  equip_iron_armor: wearItems({ head: 'iron_helmet', chest: 'iron_chestplate', legs: 'iron_leggings', feet: 'iron_boots' }),
+  obtain_blaze_rod: obtainItem('minecraft:blaze_rod'),
+  craft_eye_of_ender: craftRecipe('ender_eye'),
 };
 
 export const goalMessage = (runId, goal) => 'mc-sim:' + runId + ':' + goal;
