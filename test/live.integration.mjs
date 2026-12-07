@@ -533,7 +533,7 @@ test('Minecraft confirms batch crafting, a supply handoff, and low-air recovery'
         { action: 'drop', item: 'spruce_planks', count: 2 },
         { action: 'move', x: x - 4, y, z },
       ] });
-    } else if (scenario === 'handoff' && state.name === 'Ember' && state.nearby.some(entity => entity.item === 'spruce_planks')) {
+    } else if (scenario === 'receive' && state.name === 'Ember' && state.nearby.some(entity => entity.item === 'spruce_planks')) {
       const drop = state.nearby.find(entity => entity.item === 'spruce_planks');
       send({ action: 'collect', entity: drop.id });
     } else if (scenario === 'water' && state.name === 'Cedar' && state.breathing.submerged && !heldUnderwaterRequest) {
@@ -575,13 +575,17 @@ test('Minecraft confirms batch crafting, a supply handoff, and low-air recovery'
     'gamerule doMobSpawning false',
     'execute at SimAgent1 run fill ~-6 180 ~-6 ~6 180 ~6 minecraft:stone',
     'execute at SimAgent1 run tp SimAgent1 ~ 181 ~',
-    'execute at SimAgent1 run tp SimAgent2 ~3 ~ ~2',
+    'execute at SimAgent1 run tp SimAgent2 ~-4 ~ ~-4',
     'execute at SimAgent1 run setblock ~1 ~ ~2 minecraft:crafting_table',
     'give SimAgent1 minecraft:spruce_log 2',
     'give SimAgent1 minecraft:stick 2',
   ]);
   scenario = 'handoff';
   const plankType = cedar.registry.itemsByName.spruce_planks.id;
+  await until(() => Object.values(ember.entities).some(entity => entity.getDroppedItem?.()?.name === 'spruce_planks'),
+    'Ember sees the dropped planks');
+  await delay(1250);
+  scenario = 'receive';
   await until(() => ember.inventory.count(plankType, null) === 2, 'Ember collects two planks dropped by Cedar');
   assert.equal(cedar.inventory.count(plankType, null), 2);
   assert.equal(cedar.inventory.count(cedar.registry.itemsByName.wooden_sword.id, null), 2);
