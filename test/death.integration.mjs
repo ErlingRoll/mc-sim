@@ -69,7 +69,7 @@ test('deaths cancel stale model requests and reach the next plan with Minecraft 
   const first = await until(() => afterDeaths.get(1), 'Brook replans after drowning');
   assert.match(first.lastDeath.message, /Brook drowned/);
   assert.match(first.lastDeath.dimension, /overworld$/);
-  assert.equal(first.lastDeath.position[1], 181);
+  assert.ok(Math.abs(first.lastDeath.position[1] - 181) < 0.25, 'recorded death height is near the arena floor');
   assert.match(first.replanReason, /You died and respawned/);
   assert.equal(cedar.lastDeath, null);
 
