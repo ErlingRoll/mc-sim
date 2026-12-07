@@ -29,10 +29,27 @@ export class AgentMemory {
     this.landmarks = new Map(saved?.landmarks);
     this.setbacks = new Map(saved?.setbacks);
     this.route = saved?.route ?? [];
+    this.blockedRoutes = (saved?.blockedRoutes ?? []).slice(-24);
   }
 
   checkpoint() {
-    return { landmarks: [...this.landmarks], setbacks: [...this.setbacks], route: this.route };
+    return { landmarks: [...this.landmarks], setbacks: [...this.setbacks], route: this.route, blockedRoutes: this.blockedRoutes };
+  }
+
+  blockedRoute(dimension, origin, target, kind, now = Date.now()) {
+    return this.blockedRoutes.some(route => {
+      if (now - route.at >= 30_000 || route.dimension !== dimension || route.kind !== kind) return false;
+      if (Math.hypot(origin.x - route.origin.x, origin.y - route.origin.y, origin.z - route.origin.z) >= 8) return false;
+      const { x, y, z } = route.target;
+      if (kind === 'block') return target.x === x && target.y === y && target.z === z;
+      const sameHeight = target.y === null || y === null ? target.y === y : Math.abs(target.y - y) <= 2;
+      return sameHeight && Math.hypot(target.x - x, target.z - z) <= 3;
+    });
+  }
+
+  rememberBlockedRoute(dimension, origin, target, kind, now = Date.now()) {
+    this.blockedRoutes.push({ dimension, origin, target, kind, at: now });
+    if (this.blockedRoutes.length > 24) this.blockedRoutes.shift();
   }
 
   observe({ dimension, blocks }) {

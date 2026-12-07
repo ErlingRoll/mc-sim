@@ -328,7 +328,7 @@ test('Minecraft confirms bread eaten and enemy kills separately from inventory a
   assert.equal(events.filter(event => event.type === 'agent-action' && event.result === 'Mined and collected wheat.').length, 3);
 });
 
-test('Minecraft confirms a supply handoff and interrupts planning when air runs low', { timeout: 120_000 }, async t => {
+test('Minecraft confirms batch crafting, a supply handoff, and low-air recovery', { timeout: 120_000 }, async t => {
   await checkSetup();
   let scenario;
   let heldUnderwaterRequest = false;
@@ -343,7 +343,11 @@ test('Minecraft confirms a supply handoff and interrupts planning when air runs 
       response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(plan) } }] }));
     };
     if (scenario === 'handoff' && state.name === 'Cedar' && state.items.spruce_log) {
-      send({ steps: [{ action: 'craft', item: 'spruce_planks' }, { action: 'drop', item: 'spruce_planks', count: 2 }] });
+      send({ steps: [
+        { action: 'craft', item: 'spruce_planks', count: 2 },
+        { action: 'craft', item: 'wooden_sword', count: 2 },
+        { action: 'drop', item: 'spruce_planks', count: 2 },
+      ] });
     } else if (scenario === 'handoff' && state.name === 'Ember' && state.nearby.some(entity => entity.item === 'spruce_planks')) {
       const drop = state.nearby.find(entity => entity.item === 'spruce_planks');
       send({ action: 'collect', entity: drop.id });
@@ -352,7 +356,7 @@ test('Minecraft confirms a supply handoff and interrupts planning when air runs 
       const timer = setTimeout(() => send({ action: 'wait' }), 14_000);
       response.once('close', () => clearTimeout(timer));
     } else {
-      if (state.name === 'Cedar' && !state.breathing.submerged && state.breathing.air >= 15 &&
+      if (state.name === 'Cedar' && !state.breathing.submerged && state.breathing.air === 20 &&
         state.previous.some(action => action.action === 'surface' && action.success)) recoveredAir = true;
       send({ action: 'wait' });
     }
@@ -374,17 +378,29 @@ test('Minecraft confirms a supply handoff and interrupts planning when air runs 
   await run.start();
   assert.equal(run.phase, 'running', run.error);
   const [cedar, ember] = [...run.bots.values()];
+  let suppressed = 0;
+  const setSlot = cedar._setSlot;
+  cedar._setSlot = (slot, item, window) => {
+    // Simulate the missing slot-0 notifications from the live run. The
+    // full window-state packets continue to come from the real server.
+    if (scenario === 'handoff' && slot === 0 && window?.craftingResultSlot === 0) suppressed++;
+    else setSlot(slot, item, window);
+  };
   await run.minecraft.batch([
     'gamerule doMobSpawning false',
     'execute at SimAgent1 run fill ~-6 180 ~-6 ~6 180 ~6 minecraft:stone',
     'execute at SimAgent1 run tp SimAgent1 ~ 181 ~',
     'execute at SimAgent1 run tp SimAgent2 ~3 ~ ~',
-    'give SimAgent1 minecraft:spruce_log',
+    'execute at SimAgent1 run setblock ~-2 ~ ~ minecraft:crafting_table',
+    'give SimAgent1 minecraft:spruce_log 2',
+    'give SimAgent1 minecraft:stick 2',
   ]);
   scenario = 'handoff';
   const plankType = cedar.registry.itemsByName.spruce_planks.id;
   await until(() => ember.inventory.count(plankType, null) === 2, 'Ember collects two planks dropped by Cedar');
   assert.equal(cedar.inventory.count(plankType, null), 2);
+  assert.equal(cedar.inventory.count(cedar.registry.itemsByName.wooden_sword.id, null), 2);
+  assert.ok(suppressed > 0, 'Crafting finished even though output-slot packets were withheld.');
 
   scenario = 'water';
   await run.minecraft.batch([
@@ -393,6 +409,7 @@ test('Minecraft confirms a supply handoff and interrupts planning when air runs 
     'execute at SimAgent1 run tp SimAgent1 ~ 185 ~',
   ]);
   await until(() => heldUnderwaterRequest && recoveredAir, 'Cedar interrupts planning and recovers air', 25_000);
+  await delay(2000);
   assert.equal(cedar.health, 20);
 
   await run.exclusive(() => run.finish('stopped'));
@@ -402,11 +419,14 @@ test('Minecraft confirms a supply handoff and interrupts planning when air runs 
   const pickup = events.find(event => event.type === 'agent-action' && event.action.action === 'collect' && event.status === 'succeeded');
   const interruption = events.find(event => event.type === 'agent-model-error' && event.error === 'Low air. Surfacing.');
   const rescue = events.find(event => event.type === 'agent-action' && event.action.action === 'surface');
-  assert.equal(craft.result, 'Crafted 4 spruce_planks.');
+  assert.equal(craft.result, 'Crafted 8 spruce_planks.');
+  assert.ok(events.some(event => event.type === 'agent-action' && event.attempt === craft.attempt &&
+    event.result === 'Crafted 2 wooden_sword.'));
   assert.deepEqual([drop.status, drop.action.count, drop.attempt], ['succeeded', 2, craft.attempt]);
   assert.equal(pickup.agent, 'Ember');
-  assert.ok(events.some(event => event.type === 'agent-plan' && event.agent === 'Cedar' && event.attempt === craft.attempt && event.steps.length === 2));
+  assert.ok(events.some(event => event.type === 'agent-plan' && event.agent === 'Cedar' && event.attempt === craft.attempt && event.steps.length === 3));
   assert.equal(interruption.interrupted, true);
   assert.equal(rescue.status, 'succeeded');
+  assert.equal(events.filter(event => event.type === 'agent-plan' && event.agent === 'Cedar' && event.source === 'emergency').length, 1);
   assert.ok(events.indexOf(interruption) < events.indexOf(rescue));
 });

@@ -14,7 +14,7 @@ import { createExplorer } from '../exploration.mjs';
 import { OpenAIRate } from '../openai-rate.mjs';
 import { AgentMemory } from '../agent-memory.mjs';
 import { executeAction } from '../actions.mjs';
-import { lowAir, watchAir } from '../swimming.mjs';
+import { lowAir, needsAir, surface, watchAir } from '../swimming.mjs';
 import { claimCheckpoint, listCheckpoints, recoverCheckpoints, saveCheckpoint } from '../checkpoints.mjs';
 
 const config = () => structuredClone(defaults);
@@ -22,17 +22,61 @@ const { Vec3 } = vec3;
 
 test('craft checks ingredient counts in recipe executions before looking for a table', async () => {
   const recipe = { requiresTable: false, result: { count: 4 }, delta: [{ id: 2, metadata: null, count: -1 }, { id: 1, count: 4 }] };
-  const crafted = [];
   const bot = {
     entity: { position: new Vec3(0, 64, 0) }, registry: { itemsByName: { spruce_planks: { id: 1 } } },
     inventory: { count: type => Number(type === 2) }, recipesAll: () => [recipe],
     findBlock() { assert.fail('An inventory recipe should not look for a table.'); },
-    async craft(...args) { crafted.push(args); },
+    _syncWindow() { assert.fail('Insufficient ingredients should never start crafting.'); },
   };
   const signal = new AbortController().signal;
   await assert.rejects(executeAction(bot, { action: 'craft', item: 'spruce_planks', count: 4 }, {}, signal), /Missing ingredients for 4 craft/);
-  assert.equal(await executeAction(bot, { action: 'craft', item: 'spruce_planks' }, {}, signal), 'Crafted 4 spruce_planks.');
-  assert.deepEqual(crafted, [[recipe, 1, null]]);
+});
+
+test('water recovery waits for a full breath and holds the agent afloat while replanning', async () => {
+  const bot = new EventEmitter();
+  const controls = new Map();
+  bot.entity = { position: new Vec3(0, 64, 0), isInWater: true };
+  bot.isAlive = true;
+  bot.oxygenLevel = 8;
+  bot.blockAt = () => ({ name: 'air', boundingBox: 'empty' });
+  bot.setControlState = (key, value) => controls.set(key, value);
+  assert.equal(needsAir(bot), false, 'Water at the feet does not trigger a second low-air interruption.');
+  const signal = AbortSignal.timeout(2000);
+  const recovery = surface(bot, signal);
+  assert.equal(controls.get('jump'), true);
+  bot.oxygenLevel = 20;
+  assert.match(await recovery, /open water/);
+  const planning = watchAir(bot, signal, true);
+  assert.equal(controls.get('jump'), true);
+  assert.equal(planning.signal.aborted, false);
+  planning.close();
+  assert.equal(controls.get('jump'), false);
+  assert.equal(bot.listenerCount('physicsTick'), 0);
+});
+
+test('attack drops a chase immediately when its target disappears and refuses a stale swing', async () => {
+  const bot = new EventEmitter();
+  const target = { id: 12, type: 'animal', name: 'cow', position: new Vec3(7, 64, 0) };
+  bot.entity = { position: new Vec3(0, 64, 0) };
+  bot.entities = { 12: target };
+  bot.attack = () => assert.fail('Never swing at a removed target.');
+  bot.pathfinder = {
+    setGoal(goal) { assert.equal(goal, null); },
+    async goto() {
+      bot.emit('entityGone', target);
+      throw new Error('Goal reset');
+    },
+  };
+  const attack = () => executeAction(bot, { action: 'attack', entity: 12 }, {}, new AbortController().signal);
+  await assert.rejects(attack(), /recheck nearby entities for drops/i);
+  assert.equal(bot.listenerCount('entityGone'), 0);
+  const replacement = { ...target, position: new Vec3(1, 64, 0) };
+  bot.entities[12] = replacement;
+  bot.inventory = { items: () => [] };
+  bot.lookAt = async () => { bot.emit('entityDead', replacement); };
+  await assert.rejects(attack(), /Attack target disappeared/);
+  await assert.rejects(attack(), /Attack target disappeared/);
+  assert.equal(bot.listenerCount('entityDead'), 0);
 });
 
 test('collect requires a server pickup by that agent', async () => {
@@ -123,6 +167,44 @@ test('exploration retries a falsely resolved path, while move reports it as unre
   assert.deepEqual(goals, [{ x: 30, z: 0 }, { x: 15, z: 0 }]);
   advance = false;
   await assert.rejects(executeAction(bot, { action: 'move', x: 35, z: 0 }, {}, signal), /before reaching the target/);
+});
+
+test('unreachable coordinates are avoided locally and named mining tries another block', async () => {
+  const origin = new Vec3(0, 64, 0);
+  const blocked = new Vec3(6, 64, 0);
+  const accessible = new Vec3(1, 64, 0);
+  const memory = new AgentMemory();
+  const reached = [];
+  const bot = {
+    entity: { position: origin }, game: { dimension: 'overworld' },
+    registry: { blocksByName: { spruce_log: { id: 1 } } },
+    pathfinder: {
+      async goto(goal) {
+        reached.push(goal.pos ?? 'path');
+        if (goal.pos === blocked) {
+          const error = new Error('No path to the goal!');
+          error.name = 'NoPath';
+          throw error;
+        }
+      },
+      setGoal() {},
+      bestHarvestTool() {},
+    },
+    findBlocks: () => [blocked, accessible],
+    blockAt: position => ({ name: 'spruce_log', position, canHarvest: () => true }),
+    canSeeBlock: () => true, canDigBlock: () => true,
+    async dig(block) { reached.push(block.position); },
+    entities: {},
+  };
+  const signal = new AbortController().signal;
+  const act = action => executeAction(bot, action, { memory }, signal);
+  await assert.rejects(act({ action: 'move', x: 25, z: 0 }), /before reaching the target/);
+  await assert.rejects(act({ action: 'move', x: 26, z: 0 }), /Recently failed to reach/);
+  assert.equal(await act({ action: 'mine', item: 'spruce_log' }), 'Mined spruce_log.');
+  assert.equal(await act({ action: 'mine', item: 'spruce_log' }), 'Mined spruce_log.');
+  assert.deepEqual(reached, ['path', blocked, accessible, accessible]);
+  assert.equal(memory.blockedRoute('overworld', origin.offset(0, -12, 0), blocked, 'block'), false);
+  assert.equal(memory.blockedRoute('overworld', origin, blocked, 'block', Date.now() + 31_000), false);
 });
 
 test('checkpoint claims are exclusive, failed restores can retry, and saved runs contain no model credentials', async t => {

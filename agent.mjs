@@ -17,6 +17,7 @@ const bareEntityName = entity => entity.name || entity.type;
 const point = position => position.toArray().map(value => Math.round(value * 10) / 10);
 const landmarkIds = new WeakMap();
 const planFinished = 'Previous plan finished.';
+const stationaryActions = new Set(['chat', 'drop', 'eat', 'equip', 'find', 'wait']);
 const resumed = 'Play resumed after an interruption.';
 const died = new Error('The agent died.');
 const actionFields = ['action', 'item', 'count', 'range', 'x', 'y', 'z', 'direction', 'entity', 'fuel', 'face', 'slot', 'channel'];
@@ -197,7 +198,8 @@ function observation(bot, agent, context, previous) {
 
 async function act(bot, action, context, phaseSignal) {
   const movement = new AbortController();
-  const air = action.action === 'surface' ? null : watchAir(bot, phaseSignal);
+  const air = action.action === 'surface' ? null : watchAir(bot, phaseSignal,
+    stationaryActions.has(action.action) && context.stayAfloat?.());
   const timeout = action.action === 'surface' ? 10_000 : action.action === 'build_nether_portal' ? 55_000 : 18_000;
   const signal = AbortSignal.any([air?.signal ?? phaseSignal, movement.signal, AbortSignal.timeout(timeout)]);
   const travelling = action.action === 'move' || action.action === 'explore';
@@ -206,8 +208,11 @@ async function act(bot, action, context, phaseSignal) {
   const checkMovement = () => {
     if (++movementTicks < 60 || !bot.entity) return;
     const next = bot.entity.position;
-    if (next.distanceTo(position) < 1) movement.abort(new Error('Movement stalled.'));
-    else position = next.clone();
+    if (next.distanceTo(position) < 1) {
+      const error = new Error('Movement stalled.');
+      error.name = 'MovementStalled';
+      movement.abort(error);
+    } else position = next.clone();
     movementTicks = 0;
   };
   if (travelling) bot.on('physicsTick', checkMovement);
@@ -259,7 +264,18 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
   let attempt = saved?.attempt ?? 0;
   let plannedDeaths = saved?.plannedDeaths ?? 0;
   const exploreTarget = createExplorer(undefined, saved?.exploration);
-  const actionContext = { ...context, exploreTarget };
+  let recoveringAir = false;
+  let keepAfloat = false;
+  let recoveryLife;
+  const stayAfloat = () => {
+    if (!breathing(bot).inWater) keepAfloat = false;
+    return keepAfloat;
+  };
+  const actionContext = { ...context, exploreTarget, memory, stayAfloat };
+  const startRecovery = () => {
+    recoveringAir = true;
+    recoveryLife = bot.lifeSignal;
+  };
   agent.checkpointPlanner = () => ({ recent, memory: memory.checkpoint(), modelStrategy, modelObjective, attempt, plannedDeaths,
     exploration: exploreTarget.checkpoint() });
   const rememberAction = (action, { result, success, status }) => {
@@ -279,8 +295,13 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
       reason = ['You died and respawned.', agent.lastDeath?.message].filter(Boolean).join(' ');
     }
     attempt++;
-    if (needsAir(bot)) {
+    if (recoveryLife !== lifeSignal) {
+      recoveringAir = false;
+      keepAfloat = false;
+    }
+    if (recoveringAir || needsAir(bot)) {
       const action = { action: 'surface' };
+      startRecovery();
       agent.action = 'Surfacing';
       agent.replanReason = lowAir.message;
       context.record('agent-plan', { attempt, source: 'emergency', reason: lowAir.message, steps: [action] });
@@ -291,6 +312,10 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
       }
       rememberAction(action, outcome);
       const { success, result } = outcome;
+      if (success) {
+        recoveringAir = false;
+        keepAfloat = breathing(bot).inWater;
+      }
       reason = success ? 'Recovered air after surfacing.' : 'Surfacing failed. ' + result;
       continue;
     }
@@ -313,7 +338,7 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
     if (model) {
       agent.action = 'Planning';
       if (reason !== planFinished) agent.replanReason = reason;
-      const air = watchAir(bot, workSignal);
+      const air = watchAir(bot, workSignal, stayAfloat());
       const started = performance.now();
       try {
         decision = await modelDecision(model, agent.instructions, snapshot, air.signal);
@@ -323,6 +348,7 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
           interrupted: air.signal.aborted, error: (error.message || 'Model request interrupted.').slice(0, 240) });
         if (lifeSignal.aborted) continue;
         if (air.signal.reason === lowAir) {
+          startRecovery();
           reason = lowAir.message;
           continue;
         }
@@ -343,6 +369,7 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
     if (!workSignal.aborted && agent.connected && bot.isAlive && bot.entity && !decision) snapshot();
     const changed = interruption();
     if (changed) {
+      if (changed === lowAir.message) startRecovery();
       if (decision) context.record('agent-plan-discarded', { attempt, model: model.name, modelMs, reason: changed,
         steps: (decision.steps ?? [decision]).map(loggedAction) });
       reason = changed;
@@ -374,6 +401,7 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
     for (const [index, action] of steps.entries()) {
       const beforeAction = interruption();
       if (beforeAction) {
+        if (beforeAction === lowAir.message) startRecovery();
         reason = beforeAction;
         break;
       }
@@ -387,9 +415,14 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
         break;
       }
       rememberAction(action, outcome);
+      if (success && action.action === 'surface') {
+        recoveryLife = lifeSignal;
+        keepAfloat = breathing(bot).inWater;
+      }
       const stuck = result !== lowAir.message && bot.isAlive && bot.entity && memory.record(action, before, progress(bot), result, success);
       const nextReason = interruption() || (result === lowAir.message && result) || stuck || (!success && 'Action failed. ' + result);
       if (nextReason) {
+        if (nextReason === lowAir.message) startRecovery();
         reason = nextReason;
         break;
       }

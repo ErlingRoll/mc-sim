@@ -2,10 +2,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import pathfinder from 'mineflayer-pathfinder';
 import vec3 from 'vec3';
 import { surface } from './swimming.mjs';
+import { craftRecipe } from './crafting.mjs';
 
 const { Vec3 } = vec3;
 const { GoalBlock, GoalLookAtBlock, GoalNear, GoalNearXZ, GoalGetToBlock } = pathfinder.goals;
 const hoeName = /_hoe$/;
+const attackable = new Set(['player', 'mob', 'animal', 'hostile']);
+const deadTargets = new WeakSet();
+const routeErrors = new Set(['NoPath', 'Timeout', 'BlockedRoute', 'MovementStalled']);
 const faces = {
   up: new Vec3(0, 1, 0), down: new Vec3(0, -1, 0),
   east: new Vec3(1, 0, 0), west: new Vec3(-1, 0, 0),
@@ -25,7 +29,7 @@ export const actionGuide = [
   'smelt — item, fuel, optional count (up to 4), using a nearby furnace',
   'equip — item, optional slot (hand, off-hand, head, torso, legs, feet)',
   'eat — optionally item; defaults to available food',
-  'attack — entity ID from nearby entities (players require active PvP)',
+  'attack — a current entity ID from nearby entities (players require active PvP). If it disappears, check fresh observations for drops or a new target.',
   'collect — entity ID of a dropped item, or omit to collect nearest; verifies pickup',
   'drop — item and optional count (default 1), tosses into the world where anyone nearby can collect it',
   'surface — swim up to breathe when underwater',
@@ -46,7 +50,8 @@ export function inventory(bot) {
 
 export function nearbyEntities(bot) {
   return Object.values(bot.entities)
-    .filter(entity => entity !== bot.entity && entity.position && entity.position.distanceTo(bot.entity.position) <= 40
+    .filter(entity => entity !== bot.entity && !deadTargets.has(entity) && entity.isValid !== false &&
+      entity.position && entity.position.distanceTo(bot.entity.position) <= 40
       && !['experience_orb', 'text_display'].includes(entity.name))
     .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position));
 }
@@ -150,7 +155,14 @@ export async function executeAction(bot, action, context, signal) {
     await bot.pathfinder.goto(goal);
     signal.throwIfAborted();
   };
-  const travel = async goal => {
+  const travel = async (goal, target, kind) => {
+    const origin = bot.entity.position.clone();
+    const dimension = bot.game?.dimension;
+    if (target && context.memory?.blockedRoute(dimension, origin, target, kind)) {
+      const error = new Error('Recently failed to reach this target from here. Try a different target or approach.');
+      error.name = 'BlockedRoute';
+      throw error;
+    }
     try {
       await walk(goal);
       if (!goal.isEnd(bot.entity.position.floored())) {
@@ -159,6 +171,8 @@ export async function executeAction(bot, action, context, signal) {
         throw error;
       }
     } catch (error) {
+      const failure = signal.aborted ? signal.reason : error;
+      if (target && routeErrors.has(failure.name)) context.memory?.rememberBlockedRoute(dimension, origin, target, kind);
       if (!signal.aborted) bot.pathfinder.setGoal(null);
       throw error;
     }
@@ -166,7 +180,7 @@ export async function executeAction(bot, action, context, signal) {
   const reach = async block => {
     if (!block) throw new Error('No matching block nearby.');
     if (block.position.distanceTo(bot.entity.position.offset(0, 1.62, 0)) > 4 || !bot.canSeeBlock(block)) {
-      await walk(new GoalLookAtBlock(block.position, bot.world));
+      await travel(new GoalLookAtBlock(block.position, bot.world), block.position, 'block');
     }
     signal.throwIfAborted();
     return bot.blockAt(block.position);
@@ -216,7 +230,9 @@ export async function executeAction(bot, action, context, signal) {
     }
     case 'move': {
       const pos = coordinates(bot, { ...action, y: action.y ?? y });
-      await travel(action.y === undefined ? new GoalNearXZ(pos.x, pos.z, 1) : new GoalNear(pos.x, pos.y, pos.z, 1));
+      const horizontal = action.y === undefined;
+      await travel(horizontal ? new GoalNearXZ(pos.x, pos.z, 1) : new GoalNear(pos.x, pos.y, pos.z, 1),
+        { x: pos.x, y: horizontal ? null : pos.y, z: pos.z }, 'move');
       return 'Reached ' + pos.toString() + '.';
     }
     case 'find': {
@@ -228,8 +244,34 @@ export async function executeAction(bot, action, context, signal) {
       return blocks.length ? name + ' at ' + blocks.map(pos => pos.toString()).join(', ') : 'No ' + name + ' within ' + range + ' blocks.';
     }
     case 'mine': {
-      const target = action.x !== undefined ? bot.blockAt(coordinates(bot, action)) : namedBlock(bot, blockName(item));
-      const block = await reach(target);
+      let block;
+      if (action.x !== undefined) {
+        block = await reach(bot.blockAt(coordinates(bot, action)));
+      } else {
+        const name = blockName(item);
+        const id = bot.registry.blocksByName[name]?.id;
+        const targets = Number.isInteger(id) ? bot.findBlocks({ matching: id, maxDistance: 28, count: 12 }) : [];
+        if (!targets.length) throw new Error('No matching block nearby.');
+        const dimension = bot.game?.dimension;
+        const candidates = targets.filter(position => !context.memory?.blockedRoute(dimension, bot.entity.position, position, 'block'));
+        if (!candidates.length) throw new Error('Recent routes to nearby ' + name + ' failed. Try another area.');
+        let failed;
+        for (const position of candidates.slice(0, 3)) {
+          const target = bot.blockAt(position);
+          if (target?.name !== name) continue;
+          try {
+            const reached = await reach(target);
+            if (reached?.name !== name || !bot.canDigBlock(reached)) continue;
+            block = reached;
+            break;
+          } catch (error) {
+            signal.throwIfAborted();
+            if (!routeErrors.has(error.name)) throw error;
+            failed = error;
+          }
+        }
+        if (!block && failed) throw failed;
+      }
       if (!block || !bot.canDigBlock(block)) throw new Error('Cannot mine that block.');
       const tool = bot.pathfinder.bestHarvestTool(block);
       if (tool) await equip(tool.name);
@@ -285,7 +327,7 @@ export async function executeAction(bot, action, context, signal) {
       if (recipe.requiresTable && table?.name !== 'crafting_table') throw new Error('The crafting table is no longer available.');
       if (!canCraft(bot, recipe, amount)) throw new Error('Ingredients changed before crafting ' + item + '.');
       signal.throwIfAborted();
-      await bot.craft(recipe, amount, table);
+      await craftRecipe(bot, recipe, amount, table, signal);
       signal.throwIfAborted();
       return 'Crafted ' + amount * recipe.result.count + ' ' + item + '.';
     }
@@ -341,21 +383,50 @@ export async function executeAction(bot, action, context, signal) {
     }
     case 'attack': {
       const entity = selectEntity(action.entity);
-      if (!entity || !['player', 'mob', 'animal', 'hostile'].includes(entity.type)) throw new Error('That target is unavailable.');
-      if (entity.type === 'player' && !context.canAttack(entity.username)) throw new Error('PvP is unavailable for that player.');
-      if (entity.position.distanceTo(bot.entity.position) > 3) {
-        await walk(new GoalNear(entity.position.x, entity.position.y, entity.position.z, 2));
+      let gone = false;
+      let chasing = false;
+      const checkTarget = (range = 40) => {
+        signal.throwIfAborted();
+        if (gone || !entity || bot.entities[action.entity] !== entity || entity.isValid === false || !attackable.has(entity.type)) {
+          throw new Error('Attack target disappeared. Recheck nearby entities for drops or a new target.');
+        }
+        if (entity.type === 'player' && !context.canAttack(entity.username)) throw new Error('PvP is unavailable for that player.');
+        if (entity.position.distanceTo(bot.entity.position) > range) throw new Error('The target moved out of range.');
+      };
+      checkTarget();
+      const onGone = subject => {
+        if (subject !== entity) return;
+        deadTargets.add(subject);
+        gone = true;
+        if (chasing) bot.pathfinder.setGoal(null);
+      };
+      bot.on('entityGone', onGone).on('entityDead', onGone);
+      try {
+        if (entity.position.distanceTo(bot.entity.position) > 3) {
+          chasing = true;
+          try {
+            await walk(new GoalNear(entity.position.x, entity.position.y, entity.position.z, 2));
+          } catch (error) {
+            checkTarget();
+            throw error;
+          } finally {
+            chasing = false;
+          }
+        }
+        checkTarget(4);
+        const weapon = bot.inventory.items().filter(stack => /_(sword|axe)$/.test(stack.name)).sort((a, b) =>
+          weaponRank(b.name) - weaponRank(a.name))[0];
+        if (weapon && bot.heldItem?.name !== weapon.name) await equip(weapon.name);
+        checkTarget(4);
+        await bot.lookAt(entity.position.offset(0, Math.min(entity.height || 1, 1.5), 0));
+        checkTarget(4);
+        bot.attack(entity);
+        await delay(650, undefined, { signal });
+        const name = entity.username || entity.name;
+        return gone ? 'Attacked ' + name + '. The target is gone. Check nearby drops.' : 'Attacked ' + name + '.';
+      } finally {
+        bot.off('entityGone', onGone).off('entityDead', onGone);
       }
-      if (!selectEntity(action.entity) || entity.position.distanceTo(bot.entity.position) > 4) throw new Error('The target moved out of range.');
-      if (entity.type === 'player' && !context.canAttack(entity.username)) throw new Error('PvP is unavailable for that player.');
-      const weapon = bot.inventory.items().filter(stack => /_(sword|axe)$/.test(stack.name)).sort((a, b) =>
-        weaponRank(b.name) - weaponRank(a.name))[0];
-      if (weapon && bot.heldItem?.name !== weapon.name) await equip(weapon.name);
-      await bot.lookAt(entity.position.offset(0, Math.min(entity.height || 1, 1.5), 0));
-      signal.throwIfAborted();
-      bot.attack(entity);
-      await delay(650, undefined, { signal });
-      return 'Attacked ' + (entity.username || entity.name) + '.';
     }
     case 'collect': {
       const entity = action.entity === undefined ? nearbyEntities(bot).find(subject => subject.name === 'item') : selectEntity(action.entity);
