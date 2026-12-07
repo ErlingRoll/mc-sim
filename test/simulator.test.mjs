@@ -200,6 +200,41 @@ test('a dense search full of buried stone samples the nearby surface', async () 
   assert.match(found, /^stone at \(-?\d+, 63, -?\d+\)/);
 });
 
+test('mining reports an enclosed target without pathfinding and can retry when it is exposed', async () => {
+  const target = new Vec3(2, 64, 0);
+  const face = target.offset(-1, 0, 0);
+  const fullCube = [[0, 0, 0, 1, 1, 1]];
+  let exposed = false;
+  let mined = false;
+  const bot = {
+    entity: { position: new Vec3(0, 64, 0) },
+    game: { dimension: 'overworld' },
+    registry: { blocksByName: { oak_log: { id: 1 } } },
+    findBlocks: () => [target],
+    blockAt: position => exposed && position.equals(face)
+      ? { name: 'air', position, boundingBox: 'empty', shapes: [] }
+      : { name: 'oak_log', position, type: 1, boundingBox: 'block', shapes: fullCube, canHarvest: () => true },
+    canSeeBlock: () => exposed,
+    canDigBlock: () => exposed,
+    async dig() { mined = true; },
+    entities: {},
+    pathfinder: {
+      async goto() { assert.fail('Pathfinding cannot expose a fully enclosed block.'); },
+      setGoal() {},
+      bestHarvestTool() {},
+    },
+  };
+  const action = step => executeAction(bot, step, { memory: new AgentMemory() }, new AbortController().signal);
+  assert.match(await action({ action: 'find', item: 'oak_log' }), /enclosed.*expose/i);
+  await assert.rejects(action({ action: 'mine', item: 'oak_log' }), /enclosed.*expose/i);
+  const mine = { action: 'mine', x: 2, y: 64, z: 0 };
+  await assert.rejects(action(mine), /enclosed.*expose/i);
+  assert.equal(mined, false);
+  exposed = true;
+  assert.equal(await action(mine), 'Mined oak_log.');
+  assert.equal(mined, true);
+});
+
 test('exploration retries a falsely resolved path, while move reports it as unreachable', async () => {
   const goals = [];
   let advance = true;
@@ -596,6 +631,18 @@ test('blank agent instructions add zero operator guidance', () => {
   assert.doesNotMatch(teamPrompt(['all'], ['Ember']), /Divide work through ordinary team chat/);
   assert.doesNotMatch(teamPrompt(['team'], []), /Divide work through ordinary team chat/);
   assert.equal(modelFromEnvironment({ MC_SIM_MODEL: 'local', MC_SIM_MODEL_URL: 'http://127.0.0.1:11434/v1' }).url.pathname, '/v1/chat/completions');
+});
+
+test('model agents receive an explicit trigger for each pending flag', () => {
+  const prompt = pendingGoals => decisionMessages('', { pendingGoals })[0].content;
+  const all = prompt(Object.keys(goalFlags));
+  for (const goal of Object.keys(goalFlags)) assert.match(all, new RegExp('^' + goal + ': .+', 'm'));
+  const selected = prompt(['nether', 'end', 'trident']);
+  assert.match(selected, /^nether: .*Nether dimension/m);
+  assert.match(selected, /^end: .*End dimension/m);
+  assert.match(selected, /^trident: .*trident.*inventory/m);
+  assert.doesNotMatch(selected, /^diamond:/m);
+  assert.doesNotMatch(prompt([]), /Flag completion rules/);
 });
 
 test('OpenAI selection lists supported models and uses the selected model for decisions', async t => {

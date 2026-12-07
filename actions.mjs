@@ -3,7 +3,7 @@ import pathfinder from 'mineflayer-pathfinder';
 import vec3 from 'vec3';
 import { surface } from './swimming.mjs';
 import { craftRecipe } from './crafting.mjs';
-import { approachWaypoints, blockResource, rankedBlocks } from './resources.mjs';
+import { approachWaypoints, blockResource, isBlockEnclosed, rankedBlocks } from './resources.mjs';
 
 const { Vec3 } = vec3;
 const { GoalBlock, GoalCompositeAny, GoalLookAtBlock, GoalNear, GoalNearXZ, GoalGetToBlock } = pathfinder.goals;
@@ -11,6 +11,7 @@ const hoeName = /_hoe$/;
 const attackable = new Set(['player', 'mob', 'animal', 'hostile']);
 const deadTargets = new WeakSet();
 const routeErrors = new Set(['NoPath', 'Timeout', 'BlockedRoute', 'MovementStalled']);
+const enclosedApproach = 'Mine an accessible neighboring block to expose the target, or search a different area.';
 const faces = {
   up: new Vec3(0, 1, 0), down: new Vec3(0, -1, 0),
   east: new Vec3(1, 0, 0), west: new Vec3(-1, 0, 0),
@@ -22,7 +23,7 @@ export const actionGuide = [
   'explore — optional preferred direction in degrees (0 east, 90 south, 180 west, 270 north). Turns away from recently attempted routes.',
   'move — x, z, and optionally y (aim near a location, within 64 blocks per action)',
   'find — item (exact block name, logs for any tree log or stem, flowers for any flower), optional range in blocks (default 32, up to 48). Searches loaded terrain and favors reachable blocks. Hay bales use hay_block.',
-  'mine — item (exact block name, logs, or flowers), or precise x, y, z. Moves to it and uses the best tool on hand.',
+  'mine — item (exact block name, logs, or flowers), or precise x, y, z. Moves to it and uses the best tool on hand. If a target is enclosed, first mine an accessible block next to it.',
   'craft — item, optional count (number of recipe executions, up to 8); uses a nearby crafting table when needed',
   'place — item, x, y, z for the supporting block, face (up/down/east/west/north/south); omit coordinates to place nearby',
   'till — x, y, z of a dirt or grass_block with air above. Uses a hoe from inventory.',
@@ -266,23 +267,29 @@ export async function executeAction(bot, action, context, signal, trace = {}) {
       const terrain = bot.terrainRevision;
       const cached = context.memory?.recentEmptyScan(dimension, origin, resource, range, terrain) ?? false;
       const candidates = cached ? [] : rankedBlocks(bot, resource, range, context.memory);
-      trace.scan = { origin: origin.toArray(), matches: candidates.length, reachable: candidates.filter(entry => entry.rank === 0).length, cached };
+      const enclosed = candidates.filter(entry => entry.enclosed).length;
+      trace.scan = { origin: origin.toArray(), matches: candidates.length, reachable: candidates.filter(entry => entry.rank === 0).length, enclosed, cached };
       if (!candidates.length) {
         if (!cached) context.memory?.rememberEmptyScan(dimension, origin, resource, range, terrain);
         return 'No ' + name + ' within ' + range + ' blocks' + (cached ? ' (recent scan).' : '.');
       }
       const hits = candidates.slice(0, 6).map(({ position, block }) => (ids.length > 1 && block ? block.name + ' ' : '') + position);
+      if (enclosed === candidates.length) return name + ' at ' + hits.join(', ') + '. The matches are enclosed. ' + enclosedApproach;
       return name + ' at ' + hits.join(', ') + (candidates[0].rank > 1 ? '. No clear approach found.' : '');
     }
     case 'mine': {
       let block;
       if (action.x !== undefined) {
-        block = await reach(bot.blockAt(coordinates(bot, action)), true);
+        const position = coordinates(bot, action);
+        const target = bot.blockAt(position);
+        if (target && isBlockEnclosed(bot, position)) throw new Error('The target is enclosed. ' + enclosedApproach);
+        block = await reach(target, true);
       } else {
         const resource = blockResource(bot.registry, item);
         const { name, ids } = resource;
         const targets = ids.length ? rankedBlocks(bot, resource, 28, context.memory) : [];
         if (!targets.length) throw new Error('No matching block nearby.');
+        if (targets.every(candidate => candidate.enclosed)) throw new Error('The nearby ' + name + ' is enclosed. ' + enclosedApproach);
         const candidates = targets.filter(candidate => candidate.rank !== 4);
         if (!candidates.length) throw new Error('Recent routes to nearby ' + name + ' failed. Try another area.');
         let failed;

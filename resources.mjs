@@ -6,6 +6,7 @@ import { isWater } from './swimming.mjs';
 const { Vec3 } = vec3;
 const { GoalLookAtBlock } = pathfinder.goals;
 const horizontal = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+const faces = [...horizontal.map(([x, z]) => [x, 0, z]), [0, 1, 0], [0, -1, 0]];
 const standOffsets = [[0, 0], ...horizontal];
 const searchDirections = [...horizontal, [1, 1], [-1, 1], [-1, -1], [1, -1]];
 const groups = {
@@ -82,6 +83,11 @@ export function approachWaypoints(bot, target) {
   return points;
 }
 
+export function isBlockEnclosed(bot, position) {
+  return faces.every(([x, y, z]) => bot.blockAt?.(position.offset(x, y, z))?.shapes?.some(shape =>
+    shape[0] === 0 && shape[1] === 0 && shape[2] === 0 && shape[3] === 1 && shape[4] === 1 && shape[5] === 1));
+}
+
 export function rankedBlocks(bot, resource, range, memory) {
   const origin = bot.entity.position;
   const matching = resource.ids.length === 1 ? resource.ids[0] : resource.ids;
@@ -89,11 +95,12 @@ export function rankedBlocks(bot, resource, range, memory) {
   const candidate = position => {
     const block = bot.blockAt?.(position);
     const blocked = memory?.blockedRoute(bot.game?.dimension, origin, position, 'block');
-    const adjacent = standOffsets.some(([dx, dz]) =>
+    const enclosed = isBlockEnclosed(bot, position);
+    const adjacent = !enclosed && standOffsets.some(([dx, dz]) =>
       [0, -1, -2, 1].some(dy => dryFooting(bot, position.offset(dx, dy, dz))));
-    const visible = block && position.distanceTo(origin.offset(0, 1.62, 0)) <= 4 && bot.canSeeBlock?.(block);
-    const rank = blocked ? 4 : visible ? 0 : adjacent ? 1 : 2;
-    return { position, block, rank, distance: position.distanceTo(origin) };
+    const visible = !enclosed && block && position.distanceTo(origin.offset(0, 1.62, 0)) <= 4 && bot.canSeeBlock?.(block);
+    const rank = blocked || enclosed ? 4 : visible ? 0 : adjacent ? 1 : 2;
+    return { position, block, enclosed, rank, distance: position.distanceTo(origin) };
   };
   const candidates = positions.map(candidate);
   if (positions.length === 36 && !candidates.some(entry => entry.rank <= 1)) {

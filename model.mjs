@@ -8,17 +8,27 @@ const strategyLimit = 180;
 const objectiveLimit = 100;
 const planChangeLimit = 120;
 const planLimit = 4;
-const extraGoalInstructions = {
-  obtain_log: 'For obtain_log, get any log or stem into your inventory. Break it and pick it up.',
-  craft_crafting_table: 'For craft_crafting_table, craft a crafting_table from four planks.',
-  defeat_zombie: 'For defeat_zombie, deliver the killing blow to a regular zombie.',
-  craft_campfire: 'For craft_campfire, craft a campfire from three matching logs, three sticks, and coal.',
-  equip_shield: 'For equip_shield, equip a shield in the off-hand slot. Its recipe uses six planks and one iron ingot.',
-  fill_water_bucket: 'For fill_water_bucket, use an empty bucket on a water source block to fill it.',
-  obtain_emerald: 'For obtain_emerald, acquire an emerald. Emerald ore in mountainous areas needs an iron pickaxe or better.',
-  equip_iron_armor: 'For equip_iron_armor, wear an iron helmet, chestplate, leggings, and boots at the same time.',
-  obtain_blaze_rod: 'For obtain_blaze_rod, kill a blaze and collect its rod. Blazes can be found in Nether fortresses.',
-  craft_eye_of_ender: 'For craft_eye_of_ender, craft an ender_eye from an ender pearl and blaze powder.',
+const goalInstructions = {
+  obtain_log: 'Obtain an item in the Minecraft logs tag, such as a log or stem, in your inventory.',
+  craft_crafting_table: 'Personally craft a crafting_table from four planks.',
+  bread: 'Actually consume bread. Getting bread into your inventory is only preparation.',
+  give_flower: `Drop a flower for a rival. That rival must pick up your exact drop within ${flowerHandoffTicks} game ticks, with you within ${flowerHandoffRange} blocks. The flag goes to your team. This works with PvP off.`,
+  defeat_zombie: 'Get Minecraft credit for killing a regular zombie.',
+  craft_campfire: 'Personally craft a campfire from logs, sticks, and coal or charcoal.',
+  craft_iron_sword: 'Personally craft an iron_sword from two iron ingots and one stick at a crafting table.',
+  die_to_iron_golem: 'Die with an iron golem as the direct source of the fatal damage. Plan around dropping your carried items on death.',
+  equip_shield: 'Equip a shield in your off-hand slot. Its recipe uses six planks and one iron ingot.',
+  fill_water_bucket: 'Fill a bucket in game and have Minecraft record the result as a water_bucket.',
+  equip_gold_boots: 'Wear golden_boots in your feet slot. Their recipe uses four gold ingots.',
+  diamond: 'Get a diamond into your inventory.',
+  obtain_emerald: 'Get an emerald into your inventory. Mining emerald ore requires an iron pickaxe or better.',
+  enemy_kill: 'Get Minecraft credit for killing a rival agent while PvP is active.',
+  equip_iron_armor: 'Wear an iron helmet, chestplate, leggings, and boots at the same time.',
+  nether: 'Enter the Nether dimension. Making or lighting a portal is preparation.',
+  obtain_blaze_rod: 'Get a blaze rod into your inventory. Blazes in Nether fortresses can drop one.',
+  trident: 'Get a trident into your inventory. Killing a drowned is only preparation until you pick up a trident.',
+  craft_eye_of_ender: 'Personally craft an ender_eye from an ender pearl and blaze powder.',
+  end: 'Enter the End dimension. Finding a stronghold or opening its portal is preparation.',
 };
 
 export function openAIFromEnvironment(env = process.env) {
@@ -85,6 +95,9 @@ export function modelFromEnvironment(env = process.env) {
 
 export function decisionMessages(instructions, observation) {
   const canCoordinate = observation.chatChannels?.includes('team') && observation.teammates?.length;
+  const pending = observation.pendingGoals ?? [];
+  const goalRules = pending.filter(goal => Object.hasOwn(goalInstructions, goal))
+    .map(goal => `${goal}: ${goalInstructions[goal]}`);
   const messages = [{
     role: 'system',
     content: [
@@ -96,21 +109,8 @@ export function decisionMessages(instructions, observation) {
         'Pursue useful work independently by default. Coordinate when a shared bottleneck, complementary resources, or a concrete opportunity makes it worthwhile. Divide work through ordinary team chat: volunteer, request help, share discovered coordinates and dimension, or report completion. To share supplies, agree where to meet, then use drop and let the recipient collect the visible item. Treat recent commitments as tentative. Let teammates choose whether to help, avoid repeating claims, and do useful work while waiting for a reply.',
       ] : []),
       'PvP status is off when player combat is disabled for the entire run, grace when it will be enabled after remainingSeconds of active play, or active when it is enabled. Use grace to prepare, coordinate or avoid confrontation as your goals and instructions suggest. Only attack another player when PvP is active.',
-      'For the diamond goal, acquire a diamond in your inventory. For bread, actually eat bread when hungry. For enemy_kill, defeat a player from a rival team after PvP activates.',
-      ...Object.entries(extraGoalInstructions).filter(([goal]) => observation.pendingGoals?.includes(goal)).map(([, instruction]) => instruction),
-      ...(observation.pendingGoals?.includes('craft_iron_sword') ? [
-        'For craft_iron_sword, personally craft an iron_sword using two iron ingots and one stick at a crafting table.',
-      ] : []),
-      ...(observation.pendingGoals?.includes('equip_gold_boots') ? [
-        'For equip_gold_boots, acquire golden_boots by finding them or crafting from four gold ingots. Equip them in the feet slot.',
-      ] : []),
-      ...(observation.pendingGoals?.includes('die_to_iron_golem') ? [
-        'For die_to_iron_golem, find an iron golem and provoke it so it lands the fatal blow. Plan around dropping your carried items on death.',
-      ] : []),
-      ...(observation.pendingGoals?.includes('give_flower') ? [
-        `For give_flower, gather any flower, approach a rival and use drop. The rival must pick up your exact drop while you are within ${flowerHandoffRange} blocks and within ${flowerHandoffTicks} game ticks of the drop. The flag goes to your team. A rival can decline or propose an exchange. This works with PvP off.`,
-      ] : []),
-      ...(observation.pendingGoals?.includes('bread') ? [
+      ...(goalRules.length ? ['Flag completion rules for your pending goals:\n' + goalRules.join('\n')] : []),
+      ...(pending.includes('bread') ? [
         'If several searches for wheat or hay_block come back empty, try growing wheat. Break short_grass or tall_grass to look for wheat_seeds and collect the drop. Craft a hoe, till dirt or grass_block near water, and plant on that farmland. Do useful work while crops grow. Mine wheat at age 7 and use three wheat at a crafting table to make bread.',
       ] : []),
       'Breathing shows remaining air and whether your head is submerged. Plan a route back to air early when working underwater. You can use surface, and the simulator interrupts current work to surface when air is low.',

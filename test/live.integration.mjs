@@ -618,6 +618,8 @@ test('Minecraft confirms crafting, a handoff, ranked resource scans, and underwa
   await checkSetup();
   let scenario;
   let surveyed = false;
+  let enclosedTarget;
+  let reportedEnclosed = false;
   let heldUnderwaterRequest = false;
   let recoveredAir = false;
   const fixture = createServer(async (request, response) => {
@@ -643,6 +645,9 @@ test('Minecraft confirms crafting, a handoff, ranked resource scans, and underwa
     } else if (scenario === 'search' && state.name === 'Cedar') {
       surveyed = state.previous.some(action => action.action === 'find' && action.item === 'logs' && action.success);
       send(surveyed ? { action: 'wait' } : { action: 'find', item: 'logs', range: 20 });
+    } else if (scenario === 'enclosed' && state.name === 'Cedar') {
+      reportedEnclosed = state.previous.some(action => action.action === 'mine' && !action.success && /enclosed/.test(action.result));
+      send(reportedEnclosed ? { action: 'wait' } : { action: 'mine', ...enclosedTarget });
     } else if (scenario === 'water' && state.name === 'Cedar' && state.breathing.submerged && !heldUnderwaterRequest) {
       heldUnderwaterRequest = true;
       const timer = setTimeout(() => send({ action: 'wait' }), 14_000);
@@ -698,13 +703,17 @@ test('Minecraft confirms crafting, a handoff, ranked resource scans, and underwa
   assert.equal(cedar.inventory.count(cedar.registry.itemsByName.wooden_sword.id, null), 2);
   assert.ok(suppressed > 0, 'Crafting finished even though output-slot packets were withheld.');
 
+  const feet = cedar.entity.position.floored();
+  enclosedTarget = { x: feet.x + 1, y: 179, z: feet.z };
   await run.minecraft.batch([
     'execute at SimAgent1 run fill ~-1 178 ~-1 ~3 180 ~1 minecraft:stone',
-    'execute at SimAgent1 run setblock ~1 179 ~ minecraft:oak_log',
+    `setblock ${enclosedTarget.x} ${enclosedTarget.y} ${enclosedTarget.z} minecraft:oak_log`,
     'execute at SimAgent1 run setblock ~6 181 ~ minecraft:spruce_log',
   ]);
   scenario = 'search';
   await until(() => surveyed, 'Cedar scans for all types of logs');
+  scenario = 'enclosed';
+  await until(() => reportedEnclosed, 'Cedar receives an actionable reason for the enclosed log');
 
   scenario = 'water';
   await run.minecraft.batch([
@@ -735,6 +744,7 @@ test('Minecraft confirms crafting, a handoff, ranked resource scans, and underwa
   assert.equal(pickup.agent, 'Ember');
   assert.match(scan.result, /^logs at spruce_log .*oak_log/);
   assert.equal(scan.trace.scan.matches, 2);
+  assert.equal(scan.trace.scan.enclosed, 1);
   assert.ok(events.some(event => event.type === 'agent-plan' && event.agent === 'Cedar' && event.attempt === craft.attempt && event.steps.length === 4));
   assert.equal(interruption.interrupted, true);
   assert.equal(rescue.status, 'succeeded');
