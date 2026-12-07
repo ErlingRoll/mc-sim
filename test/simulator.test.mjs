@@ -467,19 +467,35 @@ test('goals come from observed dimension and inventory', () => {
   assert.deepEqual(observedGoals(bot), ['end', 'trident', 'diamond']);
 });
 
-test('the scoreboard combines progress while each agent observes its own completed goals', () => {
-  const run = new Run(readConfig(config()), { port: 25568, stateDir: '.', model: null });
+test('the public scoreboard updates for every team while individual goals stay separate', () => {
+  const input = config();
+  input.chat = { team: false, all: false };
+  const run = new Run(readConfig(input), { port: 25568, stateDir: '.', model: null });
   run.phase = 'running';
   const [cedar, ember] = run.agents;
+  const initial = run.agentContext(cedar).scoreboard();
+  assert.ok(initial.teams.every(team => team.completedGoals.length === 0));
   const bot = { entity: {}, game: { dimension: 'the_nether' } };
   cedar.connected = ember.connected = true;
   run.observe(cedar, bot);
   assert.deepEqual(run.agentContext(cedar).pendingGoals(), ['trident']);
   assert.deepEqual(run.agentContext(ember).pendingGoals(), ['nether', 'trident']);
   assert.equal(run.snapshot().teams[0].progress.nether.agent, 'Cedar');
+  const publicScore = run.agentContext(cedar).scoreboard();
+  assert.deepEqual(publicScore, {
+    goals: ['nether', 'trident'],
+    teams: [{ id: 'team-1', name: 'Amber', completedGoals: ['nether'] }, { id: 'team-2', name: 'Blue', completedGoals: [] }],
+  });
+  for (const agent of run.agents) {
+    const context = run.agentContext(agent);
+    assert.deepEqual(context.scoreboard(), publicScore);
+    assert.deepEqual(context.chatChannels, []);
+  }
+  assert.deepEqual(initial.teams[0].completedGoals, []);
   run.observe(ember, bot);
   assert.deepEqual(run.agentContext(ember).pendingGoals(), ['trident']);
   assert.equal(run.snapshot().teams[0].progress.nether.agent, 'Cedar');
+  assert.deepEqual(run.agentContext(ember).scoreboard(), publicScore);
 });
 
 test('an agent keeps its own landmarks and setbacks and finds unproductive routes', () => {
@@ -539,6 +555,7 @@ test('blank agent instructions add zero operator guidance', () => {
   assert.match(guided[1].content, /Explore the rivers first/);
   assert.equal(blank.at(-1).content, guided.at(-1).content);
   const teamPrompt = (chatChannels, teammates) => decisionMessages('', { chatChannels, teammates })[0].content;
+  assert.match(teamPrompt([], []), /scoreboard is public and read-only.*even with chat disabled/);
   assert.match(teamPrompt(['team'], ['Ember']), /Pursue useful work independently by default/);
   assert.match(teamPrompt(['team'], ['Ember']), /Divide work through ordinary team chat/);
   assert.doesNotMatch(teamPrompt(['all'], ['Ember']), /Divide work through ordinary team chat/);

@@ -293,6 +293,12 @@ export class Run {
       phaseSignal: () => this.phase === 'running' ? this.activity.signal : null,
       record: (type, fields) => this.record(type, { agent: agent.name, agentId: agent.id, ...fields }),
       pendingGoals: () => this.config.goals.filter(goal => !agent.achievedGoals.has(goal)),
+      scoreboard: () => ({
+        goals: [...this.config.goals],
+        teams: this.teams.map(({ id, name, progress }) => ({
+          id, name, completedGoals: this.config.goals.filter(goal => Boolean(progress[goal])),
+        })),
+      }),
       teammates: () => team.agents.filter(item => item.id !== agent.id).map(item => item.name),
       chatChannels: ['team', 'all'].filter(channel => flags[channel]),
       chat: (channel, body) => this.sendChat(agent, channel, body),

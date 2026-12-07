@@ -190,7 +190,7 @@ function observation(bot, agent, context, previous) {
     }
   }
   return {
-    name: agent.name, team: agent.teamName, dimension: bot.game.dimension,
+    name: agent.name, team: agent.teamName, teamId: agent.team, dimension: bot.game.dimension,
     position: point(bot.entity.position), health: bot.health, food: bot.food,
     deathCount: agent.deathCount, lastDeath: agent.lastDeath,
     breathing: breathing(bot),
@@ -205,7 +205,7 @@ function observation(bot, agent, context, previous) {
         distance: Math.round(entity.position.distanceTo(bot.entity.position)),
       };
     }),
-    teammates: context.teammates(), pendingGoals,
+    teammates: context.teammates(), pendingGoals, scoreboard: context.scoreboard(),
     chatChannels: context.chatChannels, messages: context.messages(), pvp: context.pvp(),
     previous: previous.slice(-10),
   };
@@ -389,7 +389,8 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
     const interruption = () => lifeSignal.aborted ? died.message : phaseSignal.aborted || !agent.connected ? resumed :
       needsAir(bot) ? lowAir.message : worldChange(bot, view, state, context);
     if (!workSignal.aborted && agent.connected && bot.isAlive && bot.entity && !decision) snapshot();
-    const changed = interruption();
+    const changed = interruption() || (state && context.scoreboard().teams.some((team, index) =>
+      team.completedGoals.length !== state.scoreboard.teams[index].completedGoals.length) && 'The public scoreboard changed.');
     if (changed) {
       if (changed === lowAir.message) startRecovery();
       if (decision) context.record('agent-plan-discarded', { attempt, model: model.name, modelMs, reason: changed,

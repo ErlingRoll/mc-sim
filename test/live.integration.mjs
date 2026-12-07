@@ -101,10 +101,16 @@ test('Minecraft confirms sword crafting, boots in the feet slot, and fatal iron 
 test('the flower goal credits the giver only for a fresh pickup by a rival', { timeout: 150_000 }, async t => {
   const input = structuredClone(defaults);
   input.goals = ['give_flower'];
+  input.chat = { team: false, all: false };
   input.teams[1].agents.pop();
   input.world = { mode: 'seeded', seed: '6040928' };
-  const fixture = createServer((request, response) => {
-    request.resume();
+  const observations = new Map();
+  const fixture = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const { messages } = JSON.parse(Buffer.concat(chunks));
+    const state = JSON.parse(messages.at(-1).content);
+    observations.set(state.name, state);
     response.setHeader('content-type', 'application/json');
     response.end(JSON.stringify({ choices: [{ message: { content: '{"action":"wait"}' } }] }));
   }).listen(0, '127.0.0.1');
@@ -122,6 +128,11 @@ test('the flower goal credits the giver only for a fresh pickup by a rival', { t
   assert.equal(run.phase, 'running', run.error);
   const [cedar, ember, brook] = [...run.bots.values()];
   const [amber, blue] = run.teams;
+  const everyoneSees = (...completed) => ['Cedar', 'Ember', 'Brook'].every(name =>
+    completed.every((goals, index) =>
+      observations.get(name)?.scoreboard?.teams[index]?.completedGoals.join(',') === goals.join(',')));
+  await until(() => everyoneSees([], []), 'every agent sees both teams on the public scoreboard');
+  for (const state of observations.values()) assert.deepEqual(state.chatChannels, []);
   const center = cedar.entity.position.floored().offset(0.5, 0, 0.5);
   center.y = 181;
   const position = p => [p.x, p.y, p.z].join(' ');
@@ -189,6 +200,8 @@ test('the flower goal credits the giver only for a fresh pickup by a rival', { t
   await until(() => amber.progress.give_flower, 'giver earned the flower goal');
   assert.equal(amber.progress.give_flower.agent, 'Cedar');
   assert.equal(blue.progress.give_flower, undefined);
+  await until(() => everyoneSees(['give_flower'], []), 'every agent sees Amber score with chat disabled');
+  assert.deepEqual(observations.get('Brook').pendingGoals, ['give_flower']);
   await run.minecraft.batch(['give SimAgent3 minecraft:peony[minecraft:custom_data={fixture:"preserved"}]']);
   await until(() => brook.inventory.items().some(item => item.name === 'peony' && item.count === 2),
     'gift tracking metadata was removed and the flower kept its custom data');
@@ -200,6 +213,7 @@ test('the flower goal credits the giver only for a fresh pickup by a rival', { t
   await pick(cedar, reply, 'dandelion');
   await until(() => blue.progress.give_flower, 'rival earned the goal by reciprocating');
   assert.equal(blue.progress.give_flower.agent, 'Brook');
+  await until(() => everyoneSees(['give_flower'], ['give_flower']), 'every agent sees the reciprocal score');
 });
 
 test('vanilla server enforces grace and reports actual chat, plans, health and goals', { timeout: 240_000 }, async t => {

@@ -128,6 +128,8 @@ test('a checkpoint restores the same simulation paused across launcher restarts'
   assert.ok(firstObservation.memory.landmarks.some(block => block.name === 'chest' &&
     block.position.join('/') === earlierLandmark.position.join('/')));
   assert.deepEqual(firstObservation.pendingGoals, []);
+  assert.deepEqual(firstObservation.scoreboard.teams.map(team => team.completedGoals),
+    before.teams.map(team => before.goals.filter(goal => team.progress[goal])));
   assert.equal(firstObservation.objective, 'Record landmarks');
   await until(async () => (await state(first)).run?.pvp.status === 'active', 'saved grace period expires after play resumes');
 
