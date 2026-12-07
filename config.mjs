@@ -1,16 +1,17 @@
 import { randomBytes } from 'node:crypto';
 
 export const goalFlags = {
-  nether: 'Enter the Nether',
-  end: 'Enter the End',
-  trident: 'Obtain a trident',
-  diamond: 'Obtain a diamond',
+  // Display order for Setup and the Monitor, from easiest to hardest in a fresh survival run.
   bread: 'Eat bread',
-  craft_iron_sword: 'Craft an iron sword',
-  equip_gold_boots: 'Equip golden boots',
-  die_to_iron_golem: 'Die to an iron golem',
-  enemy_kill: 'Kill an enemy player',
   give_flower: 'Give a flower to a rival',
+  craft_iron_sword: 'Craft an iron sword',
+  die_to_iron_golem: 'Die to an iron golem',
+  equip_gold_boots: 'Equip golden boots',
+  diamond: 'Obtain a diamond',
+  enemy_kill: 'Kill an enemy player',
+  nether: 'Enter the Nether',
+  trident: 'Obtain a trident',
+  end: 'Enter the End',
 };
 
 export const limits = {

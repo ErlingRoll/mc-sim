@@ -493,10 +493,11 @@ function renderProgress(run) {
   const container = find('progress');
   container.replaceChildren();
   if (!run) return;
+  const goals = Object.keys(state.goalFlags).filter(goal => run.goals.includes(goal));
   for (const team of run.teams) {
     const box = element('section', 'sim-progress-team');
     const list = element('ul');
-    for (const goal of run.goals) {
+    for (const goal of goals) {
       const hit = team.progress[goal];
       const row = element('li');
       row.append(element('span', '', state.goalFlags[goal]));
