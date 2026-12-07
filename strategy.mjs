@@ -10,9 +10,6 @@ const ironArmor = [
   ['legs', 'iron_leggings', 7],
   ['feet', 'iron_boots', 4],
 ];
-const woodRecipes = { oak: 'oak', birch: 'birch', spruce: 'spruce', jungle: 'jungle',
-  acacia: 'acacia', dark_oak: 'dark_oak', mangrove: 'mangrove', cherry: 'cherry',
-  pale_oak: 'pale_oak', crimson: 'crimson', warped: 'warped' };
 
 const choose = (action, item, options = {}) => ({ action, ...(item ? { item } : {}), ...options });
 
@@ -207,10 +204,7 @@ export function survivalDecision(bot, observation, recent, attempt) {
     return chooseFresh('mine', tree.name);
   }
   if (!pick || needsTable || needsPlanks || attempt % 11 === 0 && !wood && !logStock) {
-    if (!wood && logStock) {
-      const base = logStock.replace(/^stripped_/, '').replace(log, '');
-      if (woodRecipes[base]) return chooseFresh('craft', woodRecipes[base] + '_planks');
-    }
+    if (!wood && logStock) return chooseFresh('craft', 'planks');
     if (!wood && !logStock) {
       const tree = observation.blocks.find(block => log.test(block.name));
       return tree ? chooseFresh('mine', 'logs') : explore();
@@ -219,10 +213,7 @@ export function survivalDecision(bot, observation, recent, attempt) {
     if (has('crafting_table') && !visible('crafting_table')) return chooseFresh('place', 'crafting_table');
     if (!has('stick') && itemCount(planks) >= 2) return craft('stick');
     if (!pick && itemCount(planks) >= 3 && (items.stick ?? 0) >= 2 && visible('crafting_table')) return chooseFresh('craft', 'wooden_pickaxe');
-    if (logStock && (needsPlanks || plankCount < 3)) {
-      const base = logStock.replace(/^stripped_/, '').replace(log, '');
-      if (woodRecipes[base]) return chooseFresh('craft', woodRecipes[base] + '_planks');
-    }
+    if (logStock && (needsPlanks || plankCount < 3)) return chooseFresh('craft', 'planks');
     const tree = observation.blocks.find(block => log.test(block.name));
     if (tree) return chooseFresh('mine', 'logs');
   }

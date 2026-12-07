@@ -8,6 +8,8 @@ const strategyLimit = 180;
 const objectiveLimit = 100;
 const planChangeLimit = 120;
 const planLimit = 4;
+
+export class InvalidModelPlan extends Error {}
 const goalInstructions = {
   obtain_log: 'Obtain an item in the Minecraft logs tag, such as a log or stem, in your inventory.',
   craft_crafting_table: 'Personally craft a crafting_table from four planks.',
@@ -134,7 +136,8 @@ export function decisionMessages(instructions, observation) {
 export async function modelDecision(model, instructions, observation, signal) {
   await model.rate?.wait(signal);
   signal.throwIfAborted();
-  const messages = decisionMessages(instructions, typeof observation === 'function' ? observation() : observation);
+  const state = typeof observation === 'function' ? observation() : observation;
+  const messages = decisionMessages(instructions, state);
   const responses = model.api === 'responses';
   const body = responses ? {
     model: model.name, input: messages, store: false, max_output_tokens: 2048,
@@ -158,14 +161,31 @@ export async function modelDecision(model, instructions, observation, signal) {
     ? data.output?.filter(item => item.type === 'message').flatMap(item => item.content)
       .filter(part => part?.type === 'output_text').map(part => part.text).join('')
     : data.choices?.[0]?.message?.content;
-  if (typeof content !== 'string' || content.length > 6000) throw new Error('Model returned no action.');
-  const output = JSON.parse(content.trim().replace(/^```(?:json)?\s*|\s*```$/g, ''));
+  if (typeof content !== 'string' || content.length > 6000) throw new InvalidModelPlan('Model returned no action.');
+  let output;
+  try {
+    output = JSON.parse(content.trim().replace(/^```(?:json)?\s*|\s*```$/g, ''));
+  } catch {
+    throw new InvalidModelPlan('Return a valid JSON action or steps array.');
+  }
   const validAction = step => step && typeof step === 'object' && !Array.isArray(step) && typeof step.action === 'string';
-  if (!output || typeof output !== 'object' || Array.isArray(output)) throw new Error('Model returned an invalid plan.');
+  if (!output || typeof output !== 'object' || Array.isArray(output)) throw new InvalidModelPlan('Model returned an invalid plan.');
   const { objective, strategy, planChange, steps, ...single } = output;
   if (steps === undefined ? !validAction(single)
     : !Array.isArray(steps) || steps.length < 1 || steps.length > planLimit || !steps.every(validAction)) {
-    throw new Error('Model returned an invalid plan.');
+    throw new InvalidModelPlan('Model returned an invalid plan.');
+  }
+  for (const [index, step] of (steps ?? [single]).entries()) {
+    if (step.action !== 'attack') continue;
+    const id = typeof step.entity === 'string' && /^\d+$/.test(step.entity) ? Number(step.entity) : step.entity;
+    const slot = 'Step ' + (index + 1) + ' attack ';
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      throw new InvalidModelPlan(slot + 'needs a numeric entity ID from attackTargets.');
+    }
+    if (state?.attackTargets && !state.attackTargets.some(target => target.id === id)) {
+      throw new InvalidModelPlan(slot + 'target ' + id + ' is unavailable. Choose an ID from the current attackTargets.');
+    }
+    step.entity = id;
   }
   const decision = steps === undefined ? single : { steps };
   for (const [field, value, limit] of [

@@ -633,6 +633,21 @@ test('blank agent instructions add zero operator guidance', () => {
   assert.equal(modelFromEnvironment({ MC_SIM_MODEL: 'local', MC_SIM_MODEL_URL: 'http://127.0.0.1:11434/v1' }).url.pathname, '/v1/chat/completions');
 });
 
+test('model attacks require a target from the current observation', async t => {
+  let attack = { action: 'attack' };
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    choices: [{ message: { content: JSON.stringify(attack) } }],
+  }));
+  const model = { name: 'fixture', url: new URL('http://127.0.0.1/chat/completions') };
+  const state = { attackTargets: [{ id: 7, name: 'cow' }] };
+  const decide = () => modelDecision(model, '', state, new AbortController().signal);
+  await assert.rejects(decide(), /attack needs a numeric entity ID/);
+  attack = { action: 'attack', entity: 9 };
+  await assert.rejects(decide(), /target 9 is unavailable/);
+  attack = { action: 'attack', entity: '7' };
+  assert.deepEqual(await decide(), { action: 'attack', entity: 7 });
+});
+
 test('model agents receive an explicit trigger for each pending flag', () => {
   const prompt = pendingGoals => decisionMessages('', { pendingGoals })[0].content;
   const all = prompt(Object.keys(goalFlags));

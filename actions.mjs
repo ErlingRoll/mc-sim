@@ -3,7 +3,9 @@ import pathfinder from 'mineflayer-pathfinder';
 import vec3 from 'vec3';
 import { surface } from './swimming.mjs';
 import { craftRecipe } from './crafting.mjs';
-import { approachWaypoints, blockResource, isBlockEnclosed, rankedBlocks } from './resources.mjs';
+import { approachWaypoints, blockResource, dryFooting, isBlockEnclosed, rankedBlocks } from './resources.mjs';
+import { isQuarryCover, safeQuarryBlock, stoneAccess } from './quarry.mjs';
+import { mixedPlankRecipe, plankBatches, woodStock } from './woodcraft.mjs';
 
 const { Vec3 } = vec3;
 const { GoalBlock, GoalCompositeAny, GoalLookAtBlock, GoalNear, GoalNearXZ, GoalGetToBlock } = pathfinder.goals;
@@ -23,15 +25,15 @@ export const actionGuide = [
   'explore — optional preferred direction in degrees (0 east, 90 south, 180 west, 270 north). Turns away from recently attempted routes.',
   'move — x, z, and optionally y (aim near a location, within 64 blocks per action)',
   'find — item (exact block name, logs for any tree log or stem, flowers for any flower), optional range in blocks (default 32, up to 48). Searches loaded terrain and favors reachable blocks. Hay bales use hay_block.',
-  'mine — item (exact block name, logs, or flowers), or precise x, y, z. Moves to it and uses the best tool on hand. If a target is enclosed, first mine an accessible block next to it.',
-  'craft — item, optional count (number of recipe executions, up to 8); uses a nearby crafting table when needed',
+  'mine — item (exact block name, logs, or flowers), or precise x, y, z. Use item stone with a pickaxe to cut a short stair to shallow stone when available. Successful mining of wood, stone, or ripe wheat includes pickup. For other enclosed targets, first mine a reachable block next to them.',
+  'craft — item, optional count (number of recipe executions, up to 8). Use item planks to turn any compatible wood in your inventory into planks. Wooden tools and other common wood recipes can use mixed planks.',
   'place — item, x, y, z for the supporting block, face (up/down/east/west/north/south); omit coordinates to place nearby',
   'till — x, y, z of a dirt or grass_block with air above. Uses a hoe from inventory.',
   'plant — item wheat_seeds and x, y, z of empty farmland. Crops grow naturally; use bone_meal on wheat if you have it.',
   'smelt — item, fuel, optional count (up to 4), using a nearby furnace',
   'equip — item, optional slot (hand, off-hand, head, torso, legs, feet)',
   'eat — optionally item; defaults to available food',
-  'attack — a current entity ID from nearby entities (players require active PvP). If it disappears, check fresh observations for drops or a new target.',
+  'attack — required numeric entity field from attackTargets, for example {"action":"attack","entity":42} when 42 is a listed ID. Players require active PvP.',
   'collect — entity ID of a dropped item, or omit to collect nearest; verifies pickup',
   'drop — item and optional count (default 1), tosses into the world where anyone nearby can collect it',
   'surface — swim up to breathe when underwater',
@@ -58,6 +60,10 @@ export function nearbyEntities(bot) {
     .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position));
 }
 
+export function canTarget(entity, context) {
+  return attackable.has(entity.type) && (entity.type !== 'player' || context.canAttack(entity.username));
+}
+
 function itemInInventory(bot, name) {
   const item = bot.inventory.items().find(stack => stack.name === name);
   if (!item) throw new Error('No ' + name + ' in inventory.');
@@ -82,10 +88,17 @@ function count(value, max) {
 }
 
 function canCraft(bot, recipe, amount) {
-  return recipe.delta.every(({ id, metadata, count }) => count >= 0 || bot.inventory.count(id, metadata) >= -count * amount);
+  const planks = recipe.interchangeablePlanks ?? [];
+  let neededPlanks = 0;
+  for (const { id, metadata, count } of recipe.delta) {
+    if (count >= 0) continue;
+    if (planks.includes(id)) neededPlanks -= count * amount;
+    else if (bot.inventory.count(id, metadata) < -count * amount) return false;
+  }
+  return neededPlanks === 0 || planks.reduce((sum, id) => sum + bot.inventory.count(id, null), 0) >= neededPlanks;
 }
 
-async function collectDrop(bot, entity, walk, signal) {
+async function collectDrop(bot, entity, walk, signal, confirmed) {
   const item = entity.getDroppedItem?.();
   const ownId = bot.entity.id;
   let collector;
@@ -95,45 +108,58 @@ async function collectDrop(bot, entity, walk, signal) {
     collector = player.id;
     if (walking) bot.pathfinder.setGoal(null);
   };
+  const onInventory = () => {
+    if (walking && confirmed()) bot.pathfinder.setGoal(null);
+  };
   bot.on('playerCollect', onPickup);
+  if (confirmed) bot.inventory.on('updateSlot', onInventory);
   try {
-    if (bot.entity.position.distanceTo(entity.position) > 0.8) {
+    if (!confirmed?.() && bot.entity.position.distanceTo(entity.position) > 0.8) {
       walking = true;
       try {
         const { x, y, z } = entity.position;
         await walk(new GoalBlock(Math.floor(x), Math.floor(y), Math.floor(z)));
       } catch (error) {
-        if (collector === undefined) throw error;
+        if (collector === undefined && !confirmed?.()) throw error;
       } finally {
         walking = false;
       }
     }
     // Minecraft starts some drops with a pickup delay. Wait for the server's collection packet.
     const deadline = performance.now() + 2500;
-    while (collector === undefined && performance.now() < deadline) await delay(50, undefined, { signal });
+    while (collector === undefined && !confirmed?.() && performance.now() < deadline) await delay(50, undefined, { signal });
     signal.throwIfAborted();
-    if (collector === ownId) return item ? 'Picked up ' + item.name + '.' : 'Picked up the dropped item.';
+    if (collector === ownId || confirmed?.()) return item ? 'Picked up ' + item.name + '.' : 'Picked up the dropped item.';
     if (collector !== undefined) throw new Error('Another player picked up that item.');
     throw new Error('Reached the item, but Minecraft did not confirm pickup.');
   } finally {
     bot.off('playerCollect', onPickup);
+    if (confirmed) bot.inventory.off('updateSlot', onInventory);
   }
 }
 
-async function collectWheat(bot, position, before, walk, signal) {
-  const wheatCount = () => bot.inventory.count(bot.registry.itemsByName.wheat.id, null);
+async function collectMined(bot, block, names, before, walk, signal) {
+  const collected = () => names.some(name => bot.inventory.count(bot.registry.itemsByName[name].id, null) > before[name]);
   const deadline = performance.now() + 1500;
-  while (wheatCount() <= before && performance.now() < deadline) {
+  while (!collected() && performance.now() < deadline) {
     signal.throwIfAborted();
     const drop = nearbyEntities(bot).find(entity => entity.name === 'item' &&
-      entity.position.distanceTo(position) < 3 && entity.getDroppedItem?.()?.name === 'wheat');
+      entity.position.distanceTo(block.position) < 3 && names.includes(entity.getDroppedItem?.()?.name));
     if (drop) {
-      await collectDrop(bot, drop, walk, signal);
+      // Wait for the item to settle so the pathfinder does not aim at the
+      // block it briefly occupies while falling from the mined face.
+      await delay(250, undefined, { signal });
+      if (collected()) return;
+      if (drop.isValid === false) continue;
+      await collectDrop(bot, drop, walk, signal, collected);
+      const inventoryDeadline = performance.now() + 1000;
+      while (!collected() && performance.now() < inventoryDeadline) await delay(50, undefined, { signal });
+      if (!collected()) throw new Error('Minecraft reported pickup but the mined item is still missing from inventory.');
       return;
     }
     await delay(50, undefined, { signal });
   }
-  if (wheatCount() <= before) throw new Error('Mined wheat, but Minecraft did not confirm pickup.');
+  if (!collected()) throw new Error('Mined ' + block.name + ', but Minecraft did not confirm pickup. Check nearby drops before crafting.');
 }
 
 export function stopControls(bot) {
@@ -207,6 +233,31 @@ export async function executeAction(bot, action, context, signal, trace = {}) {
     signal.throwIfAborted();
     return bot.blockAt(block.position);
   };
+  const cutStoneRoute = async route => {
+    trace.quarry = { target: route.stone.toArray(), steps: route.steps.length, cleared: 0 };
+    const clear = async positions => {
+      for (const position of positions) {
+        signal.throwIfAborted();
+        const cover = bot.blockAt(position);
+        if (cover?.name === 'air') continue;
+        if (!isQuarryCover(cover) || !safeQuarryBlock(bot, position) || !bot.canDigBlock(cover)) {
+          throw new Error('The shallow stone route changed. Find a new approach.');
+        }
+        await bot.dig(cover);
+        trace.quarry.cleared++;
+      }
+    };
+    for (const { feet, clearance } of route.steps) {
+      await clear(clearance);
+      if (!dryFooting(bot, feet)) throw new Error('The stone route no longer has solid footing.');
+      await travel(new GoalBlock(feet.x, feet.y, feet.z));
+    }
+    await clear(route.clearance);
+    if (!safeQuarryBlock(bot, route.stone)) throw new Error('The stone route changed. Find a new approach.');
+    const block = bot.blockAt(route.stone);
+    if (block?.name !== 'stone') throw new Error('The target stone is gone.');
+    return block;
+  };
   const equip = async (name, slot = 'hand') => {
     signal.throwIfAborted();
     await bot.equip(itemInInventory(bot, name), slot);
@@ -274,6 +325,11 @@ export async function executeAction(bot, action, context, signal, trace = {}) {
         return 'No ' + name + ' within ' + range + ' blocks' + (cached ? ' (recent scan).' : '.');
       }
       const hits = candidates.slice(0, 6).map(({ position, block }) => (ids.length > 1 && block ? block.name + ' ' : '') + position);
+      const quarry = name === 'stone' && candidates[0].rank > 0 ? stoneAccess(bot) : null;
+      if (quarry) {
+        trace.scan.quarry = quarry.stone.toArray();
+        return 'A short stair can reach stone at ' + quarry.stone + '. Use mine with item stone and a pickaxe. Other stone at ' + hits.join(', ');
+      }
       if (enclosed === candidates.length) return name + ' at ' + hits.join(', ') + '. The matches are enclosed. ' + enclosedApproach;
       return name + ' at ' + hits.join(', ') + (candidates[0].rank > 1 ? '. No clear approach found.' : '');
     }
@@ -289,11 +345,14 @@ export async function executeAction(bot, action, context, signal, trace = {}) {
         const { name, ids } = resource;
         const targets = ids.length ? rankedBlocks(bot, resource, 28, context.memory) : [];
         if (!targets.length) throw new Error('No matching block nearby.');
-        if (targets.every(candidate => candidate.enclosed)) throw new Error('The nearby ' + name + ' is enclosed. ' + enclosedApproach);
-        const candidates = targets.filter(candidate => candidate.rank !== 4);
-        if (!candidates.length) throw new Error('Recent routes to nearby ' + name + ' failed. Try another area.');
+        const quarry = name === 'stone' && targets[0].rank > 0 &&
+          bot.inventory?.items?.().some(stack => /_pickaxe$/.test(stack.name)) ? stoneAccess(bot) : null;
+        if (quarry) block = await cutStoneRoute(quarry);
+        if (!block && targets.every(candidate => candidate.enclosed)) throw new Error('The nearby ' + name + ' is enclosed. ' + enclosedApproach);
+        const candidates = targets.filter(candidate => !candidate.enclosed && candidate.rank !== 4);
+        if (!block && !candidates.length) throw new Error('Recent routes to nearby ' + name + ' failed. Try another area.');
         let failed;
-        for (const { position } of candidates.slice(0, 3)) {
+        for (const { position } of block ? [] : candidates.slice(0, 3)) {
           const target = bot.blockAt(position);
           const targetId = bot.registry.blocksByName[target?.name]?.id;
           if (!ids.includes(targetId)) continue;
@@ -315,11 +374,14 @@ export async function executeAction(bot, action, context, signal, trace = {}) {
       if (tool) await equip(tool.name);
       if (!block.canHarvest(bot.heldItem?.type)) throw new Error('That block needs a better tool.');
       const ripeWheat = block.name === 'wheat' && Number(block.getProperties().age) === 7;
-      const wheatBefore = ripeWheat ? bot.inventory.count(bot.registry.itemsByName.wheat.id, null) : null;
+      const expected = ripeWheat ? ['wheat'] : block.name === 'stone' ? ['cobblestone', 'stone']
+        : /_(log|wood|stem|hyphae)$/.test(block.name) ? [block.name] : [];
+      const confirmed = expected.filter(name => bot.registry.itemsByName?.[name]);
+      const before = Object.fromEntries(confirmed.map(name => [name, bot.inventory.count(bot.registry.itemsByName[name].id, null)]));
       await bot.dig(block);
-      if (ripeWheat) {
-        await collectWheat(bot, block.position, wheatBefore, walk, signal);
-        return 'Mined and collected wheat.';
+      if (confirmed.length) {
+        await collectMined(bot, block, confirmed, before, walk, signal);
+        return ripeWheat ? 'Mined and collected wheat.' : 'Mined ' + block.name + '.';
       }
       const drop = nearbyEntities(bot).find(entity => entity.name === 'item' && entity.position.distanceTo(block.position) < 2);
       if (drop && drop.position.distanceTo(bot.entity.position) > 1.25) {
@@ -351,14 +413,36 @@ export async function executeAction(bot, action, context, signal, trace = {}) {
       return 'Planted wheat at ' + crop + '.';
     }
     case 'craft': {
+      const amount = count(action.count, 8);
+      if (item === 'planks' || /_planks$/.test(item)) {
+        const batches = plankBatches(bot, item, amount);
+        if (batches) {
+          const made = new Map();
+          for (const { name, recipe, count } of batches) {
+            if (!canCraft(bot, recipe, count)) throw new Error('Wood inventory changed before crafting ' + name + '.');
+            await craftRecipe(bot, recipe, count, null, signal);
+            made.set(name, (made.get(name) ?? 0) + count * recipe.result.count);
+          }
+          return 'Crafted ' + [...made].map(([name, total]) => total + ' ' + name).join(', ') + '.';
+        }
+      }
+      const missing = () => {
+        const wood = woodStock(bot);
+        const woodRecipe = item === 'planks' || item.endsWith('_planks') || item.startsWith('wooden_') ||
+          ['stick', 'crafting_table', 'shield'].includes(item);
+        const stock = woodRecipe && wood ? ' Wood on hand: ' + wood + '.' : '';
+        const hint = item === 'planks' ? ' Collect enough logs before crafting planks.'
+          : item.endsWith('_planks') ? ' Use craft with item planks if any wood type will work.' : '';
+        return new Error('Missing ingredients for ' + amount + ' craft(s) of ' + item + '.' + stock + hint);
+      };
+      if (item === 'planks') throw missing();
       const id = bot.registry.itemsByName[item]?.id;
       if (!Number.isInteger(id)) throw new Error('Unknown recipe item.');
-      const amount = count(action.count, 8);
       const recipes = bot.recipesAll(id, null, true);
       const available = recipes.filter(recipe => canCraft(bot, recipe, amount));
-      const recipe = available.find(recipe => !recipe.requiresTable) ?? available[0];
+      const recipe = available.find(recipe => !recipe.requiresTable) ?? available[0] ?? mixedPlankRecipe(bot, item, recipes);
       if (!recipes.length) throw new Error('No crafting recipe for ' + item + '.');
-      if (!recipe) throw new Error('Missing ingredients for ' + amount + ' craft(s) of ' + item + '.');
+      if (!recipe || !canCraft(bot, recipe, amount)) throw missing();
       const nearbyTable = recipe.requiresTable ? namedBlock(bot, 'crafting_table', 12) : null;
       if (recipe.requiresTable && !nearbyTable) throw new Error('A crafting table is needed for ' + item + '.');
       const table = nearbyTable ? await reach(nearbyTable) : null;
@@ -420,6 +504,7 @@ export async function executeAction(bot, action, context, signal, trace = {}) {
       return 'Ate ' + food + '.';
     }
     case 'attack': {
+      if (!Number.isSafeInteger(action.entity) || action.entity <= 0) throw new Error('Attack requires a numeric entity ID.');
       const entity = selectEntity(action.entity);
       let gone = false;
       let chasing = false;

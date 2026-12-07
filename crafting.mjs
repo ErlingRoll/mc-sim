@@ -82,7 +82,9 @@ export async function craftRecipe(bot, recipe, amount, table, signal) {
     for (; completed < amount; completed++) {
       const before = window.count(id, metadata);
       for (const [slot, ingredient] of slots) {
-        const source = window.findInventoryItem(ingredient.id, ingredient.metadata);
+        const planks = recipe.interchangeablePlanks;
+        const source = planks?.includes(ingredient.id) ? window.items().find(item => planks.includes(item.type))
+          : window.findInventoryItem(ingredient.id, ingredient.metadata);
         if (!source) throw new Error('Ingredients changed during crafting.');
         const sourceSlot = source.slot;
         await click(sourceSlot);

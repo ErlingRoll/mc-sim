@@ -32,7 +32,7 @@ function open(block) {
     !['lava', 'powder_snow', 'fire', 'soul_fire'].includes(block.name);
 }
 
-function dryFooting(bot, position) {
+export function dryFooting(bot, position) {
   if (!bot.blockAt) return false;
   const floor = bot.blockAt(position.offset(0, -1, 0));
   return floor?.boundingBox === 'block' && !['magma_block', 'cactus', 'powder_snow'].includes(floor.name) &&

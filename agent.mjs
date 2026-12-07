@@ -4,8 +4,8 @@ import pathfinder from 'mineflayer-pathfinder';
 import loadChatMessage from 'prismarine-chat';
 import { version } from './minecraft.mjs';
 import { minecraftViewDistance } from './camera-settings.mjs';
-import { executeAction, inventory, nearbyEntities, stopControls } from './actions.mjs';
-import { modelDecision } from './model.mjs';
+import { canTarget, executeAction, inventory, nearbyEntities, stopControls } from './actions.mjs';
+import { InvalidModelPlan, modelDecision } from './model.mjs';
 import { survivalDecision } from './strategy.mjs';
 import { createExplorer } from './exploration.mjs';
 import { AgentMemory, isSearchMiss } from './agent-memory.mjs';
@@ -158,6 +158,7 @@ export function waitForBot(bot, signal) {
 
 function observation(bot, agent, context, previous) {
   const items = inventory(bot);
+  const nearby = nearbyEntities(bot);
   const pendingGoals = context.pendingGoals();
   const blocks = new Map();
   if (!landmarkIds.has(bot.registry)) landmarkIds.set(bot.registry, bot.registry.blocksArray.filter(block => landmarks.test(block.name)));
@@ -195,7 +196,7 @@ function observation(bot, agent, context, previous) {
     deathCount: agent.deathCount, lastDeath: agent.lastDeath,
     breathing: breathing(bot),
     timeOfDay: bot.time.timeOfDay, items, blocks: [...blocks.values()],
-    nearby: nearbyEntities(bot).slice(0, 32).map(entity => {
+    nearby: nearby.slice(0, 32).map(entity => {
       const drop = entity.name === 'item' && entity.getDroppedItem?.();
       return {
         id: entity.id, name: bareEntityName(entity), type: entity.type,
@@ -205,6 +206,10 @@ function observation(bot, agent, context, previous) {
         distance: Math.round(entity.position.distanceTo(bot.entity.position)),
       };
     }),
+    attackTargets: nearby.filter(entity => canTarget(entity, context)).slice(0, 12).map(entity => ({
+      id: entity.id, name: entity.username ? context.playerName(entity.username) : bareEntityName(entity),
+      distance: Math.round(entity.position.distanceTo(bot.entity.position)),
+    })),
     teammates: context.teammates(), pendingGoals, scoreboard: context.scoreboard(),
     chatChannels: context.chatChannels, messages: context.messages(), pvp: context.pvp(),
     previous: previous.slice(-10),
@@ -215,7 +220,8 @@ async function act(bot, action, context, phaseSignal, trace) {
   const movement = new AbortController();
   const air = action.action === 'surface' ? null : watchAir(bot, phaseSignal,
     stationaryActions.has(action.action) && context.stayAfloat?.());
-  const timeout = action.action === 'surface' ? 10_000 : action.action === 'build_nether_portal' ? 55_000 : 18_000;
+  const quarry = action.action === 'mine' && action.item === 'stone' && action.x === undefined;
+  const timeout = action.action === 'surface' ? 10_000 : action.action === 'build_nether_portal' ? 55_000 : quarry ? 28_000 : 18_000;
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(new DOMException(
     action.action === 'surface' ? 'Surface recovery timed out.' : 'The operation was aborted due to timeout', 'TimeoutError',
@@ -366,6 +372,13 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
         decision = await modelDecision(model, agent.instructions, snapshot, air.signal);
         modelMs = Math.round(performance.now() - started);
       } catch (error) {
+        if (error instanceof InvalidModelPlan && !air.signal.aborted) {
+          reason = error.message;
+          agent.replanReason = reason;
+          context.record('agent-plan-rejected', { attempt, model: model.name, durationMs: Math.round(performance.now() - started),
+            reason });
+          continue;
+        }
         context.record('agent-model-error', { attempt, model: model.name, durationMs: Math.round(performance.now() - started),
           interrupted: air.signal.aborted, error: (error.message || 'Model request interrupted.').slice(0, 240) });
         if (lifeSignal.aborted) continue;

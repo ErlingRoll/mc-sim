@@ -614,6 +614,95 @@ test('Minecraft confirms bread eaten and enemy kills separately from inventory a
   assert.equal(events.filter(event => event.type === 'agent-action' && event.result === 'Mined and collected wheat.').length, 3);
 });
 
+test('Minecraft confirms shallow stone mining, mixed wood crafting, and attack replanning', { timeout: 120_000 }, async t => {
+  await checkSetup();
+  let scenario;
+  let quarryComplete = false;
+  let sentInvalidAttack = false;
+  let correctedAttack = false;
+  let combatComplete = false;
+  const fixture = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const { messages } = JSON.parse(Buffer.concat(chunks));
+    const state = JSON.parse(messages.at(-1).content);
+    let plan = { action: 'wait' };
+    if (scenario === 'planks' && state.items.oak_log && state.items.birch_log) {
+      plan = { action: 'craft', item: 'planks', count: 2 };
+    } else if (scenario === 'quarry') {
+      quarryComplete ||= state.previous.some(action => action.action === 'mine' && action.success && action.result === 'Mined stone.');
+      if (!state.items.wooden_pickaxe) {
+        plan = { steps: [{ action: 'craft', item: 'wooden_pickaxe' }, { action: 'find', item: 'stone' }, { action: 'mine', item: 'stone' }] };
+      }
+    } else if (scenario === 'attack') {
+      combatComplete ||= state.previous.some(action => action.action === 'attack' && action.success);
+      const target = state.attackTargets.find(entity => entity.name === 'cow');
+      if (target && !sentInvalidAttack) {
+        sentInvalidAttack = true;
+        plan = { action: 'attack' };
+      } else if (target && /numeric entity ID/.test(state.replanReason)) {
+        correctedAttack = true;
+        plan = { action: 'attack', entity: target.id };
+      }
+    }
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(plan) } }] }));
+  }).listen(0, '127.0.0.1');
+  await once(fixture, 'listening');
+  const input = structuredClone(defaults);
+  input.teams = [input.teams[0]];
+  input.teams[0].agents.pop();
+  input.world = { mode: 'seeded', seed: '6040928' };
+  const dir = await mkdtemp(join(tmpdir(), 'mc-sim-stone-tests-'));
+  const run = new Run(readConfig(input, { modelReady: true }), {
+    port: Number(process.env.MC_SIM_TEST_PORT || '25579'), stateDir: dir,
+    model: { name: 'fictional', url: new URL('http://127.0.0.1:' + fixture.address().port + '/chat/completions') },
+  });
+  t.after(async () => {
+    await run.exclusive(() => run.finish('stopped'));
+    await new Promise(resolve => fixture.close(resolve));
+  });
+  await run.start();
+  assert.equal(run.phase, 'running', run.error);
+  const [cedar] = run.bots.values();
+  const has = (name, count = 1) => cedar.inventory.count(cedar.registry.itemsByName[name].id, null) >= count;
+  await run.minecraft.batch([
+    'gamerule doMobSpawning false',
+    'execute at SimAgent1 run fill ~-5 180 ~-5 ~5 181 ~5 minecraft:stone',
+    'execute at SimAgent1 run fill ~-5 182 ~-5 ~5 184 ~5 minecraft:dirt',
+    'execute at SimAgent1 run tp SimAgent1 ~ 185 ~',
+    'execute at SimAgent1 run setblock ~ ~ ~1 minecraft:crafting_table',
+    'give SimAgent1 minecraft:oak_log',
+    'give SimAgent1 minecraft:birch_log',
+    'give SimAgent1 minecraft:stick 2',
+  ]);
+  scenario = 'planks';
+  await until(() => has('oak_planks', 4) && has('birch_planks', 4), 'generic plank craft uses both types of log');
+  const arena = cedar.entity.position.floored().offset(-3.5, 0, -3.5);
+  await run.minecraft.batch([
+    'clear SimAgent1 minecraft:oak_planks 3',
+    'clear SimAgent1 minecraft:birch_planks 2',
+  ]);
+  await until(() => has('oak_planks') && !has('oak_planks', 2) && has('birch_planks', 2) && !has('birch_planks', 3), 'mixed plank inventory');
+  scenario = 'quarry';
+  await until(() => has('wooden_pickaxe') && has('cobblestone') && quarryComplete,
+    'pickaxe crafted and cobblestone collected', 32_000);
+
+  await run.minecraft.batch([
+    'tp SimAgent1 ' + arena.toArray().join(' '),
+    'summon minecraft:cow ' + arena.offset(1, 0, 0).toArray().join(' ') + ' {NoAI:1b,Health:1f}',
+  ]);
+  scenario = 'attack';
+  await until(() => correctedAttack && combatComplete, 'corrected attack hits the cow');
+  await run.exclusive(() => run.finish('stopped'));
+  const events = (await readFile(join(run.dir, 'events.ndjson'), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.ok(events.some(event => event.type === 'agent-plan-rejected' && /numeric entity ID/.test(event.reason)));
+  assert.ok(events.some(event => event.type === 'agent-action' && event.action.action === 'mine' &&
+    event.status === 'succeeded' && event.trace.quarry.cleared > 0));
+  assert.ok(events.some(event => event.type === 'agent-action' && event.action.action === 'attack' &&
+    event.status === 'succeeded' && Number.isSafeInteger(event.action.entity)));
+});
+
 test('Minecraft confirms crafting, a handoff, ranked resource scans, and underwater escape', { timeout: 120_000 }, async t => {
   await checkSetup();
   let scenario;
