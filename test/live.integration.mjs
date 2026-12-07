@@ -343,10 +343,12 @@ test('Minecraft confirms batch crafting, a supply handoff, and low-air recovery'
       response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(plan) } }] }));
     };
     if (scenario === 'handoff' && state.name === 'Cedar' && state.items.spruce_log) {
+      const [x, y, z] = state.position;
       send({ steps: [
         { action: 'craft', item: 'spruce_planks', count: 2 },
         { action: 'craft', item: 'wooden_sword', count: 2 },
         { action: 'drop', item: 'spruce_planks', count: 2 },
+        { action: 'move', x: x - 4, y, z },
       ] });
     } else if (scenario === 'handoff' && state.name === 'Ember' && state.nearby.some(entity => entity.item === 'spruce_planks')) {
       const drop = state.nearby.find(entity => entity.item === 'spruce_planks');
@@ -390,8 +392,8 @@ test('Minecraft confirms batch crafting, a supply handoff, and low-air recovery'
     'gamerule doMobSpawning false',
     'execute at SimAgent1 run fill ~-6 180 ~-6 ~6 180 ~6 minecraft:stone',
     'execute at SimAgent1 run tp SimAgent1 ~ 181 ~',
-    'execute at SimAgent1 run tp SimAgent2 ~3 ~ ~',
-    'execute at SimAgent1 run setblock ~-2 ~ ~ minecraft:crafting_table',
+    'execute at SimAgent1 run tp SimAgent2 ~3 ~ ~2',
+    'execute at SimAgent1 run setblock ~1 ~ ~2 minecraft:crafting_table',
     'give SimAgent1 minecraft:spruce_log 2',
     'give SimAgent1 minecraft:stick 2',
   ]);
@@ -424,7 +426,7 @@ test('Minecraft confirms batch crafting, a supply handoff, and low-air recovery'
     event.result === 'Crafted 2 wooden_sword.'));
   assert.deepEqual([drop.status, drop.action.count, drop.attempt], ['succeeded', 2, craft.attempt]);
   assert.equal(pickup.agent, 'Ember');
-  assert.ok(events.some(event => event.type === 'agent-plan' && event.agent === 'Cedar' && event.attempt === craft.attempt && event.steps.length === 3));
+  assert.ok(events.some(event => event.type === 'agent-plan' && event.agent === 'Cedar' && event.attempt === craft.attempt && event.steps.length === 4));
   assert.equal(interruption.interrupted, true);
   assert.equal(rescue.status, 'succeeded');
   assert.equal(events.filter(event => event.type === 'agent-plan' && event.agent === 'Cedar' && event.source === 'emergency').length, 1);
