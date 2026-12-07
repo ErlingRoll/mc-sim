@@ -732,7 +732,7 @@ test('Minecraft confirms crafting, a handoff, ranked resource scans, and underwa
       const drop = state.nearby.find(entity => entity.item === 'spruce_planks');
       send({ action: 'collect', entity: drop.id });
     } else if (scenario === 'search' && state.name === 'Cedar') {
-      surveyed = state.previous.some(action => action.action === 'find' && action.item === 'logs' && action.success);
+      surveyed = state.previous.some(action => action.action === 'find' && action.item === 'logs' && action.status === 'succeeded');
       send(surveyed ? { action: 'wait' } : { action: 'find', item: 'logs', range: 20 });
     } else if (scenario === 'enclosed' && state.name === 'Cedar') {
       reportedEnclosed = state.previous.some(action => action.action === 'mine' && !action.success && /enclosed/.test(action.result));
@@ -794,11 +794,15 @@ test('Minecraft confirms crafting, a handoff, ranked resource scans, and underwa
 
   const feet = cedar.entity.position.floored();
   enclosedTarget = { x: feet.x + 1, y: 179, z: feet.z };
+  const buried = feet.offset(1, 179 - feet.y, 0);
+  const exposed = feet.offset(6, 181 - feet.y, 0);
   await run.minecraft.batch([
-    'execute at SimAgent1 run fill ~-1 178 ~-1 ~3 180 ~1 minecraft:stone',
-    `setblock ${enclosedTarget.x} ${enclosedTarget.y} ${enclosedTarget.z} minecraft:oak_log`,
-    'execute at SimAgent1 run setblock ~6 181 ~ minecraft:spruce_log',
+    `fill ${feet.x - 1} 178 ${feet.z - 1} ${feet.x + 3} 180 ${feet.z + 1} minecraft:stone`,
+    'setblock ' + buried.toArray().join(' ') + ' minecraft:oak_log',
+    'setblock ' + exposed.toArray().join(' ') + ' minecraft:spruce_log',
   ]);
+  await until(() => cedar.blockAt(buried)?.name === 'oak_log' &&
+    cedar.blockAt(exposed)?.name === 'spruce_log', 'Cedar has received both log blocks');
   scenario = 'search';
   await until(() => surveyed, 'Cedar scans for all types of logs');
   scenario = 'enclosed';
@@ -823,7 +827,8 @@ test('Minecraft confirms crafting, a handoff, ranked resource scans, and underwa
   const craft = events.find(event => event.type === 'agent-action' && event.action.action === 'craft');
   const drop = events.find(event => event.type === 'agent-action' && event.action.action === 'drop');
   const pickup = events.find(event => event.type === 'agent-action' && event.action.action === 'collect' && event.status === 'succeeded');
-  const scan = events.find(event => event.type === 'agent-action' && event.action.action === 'find' && event.action.item === 'logs');
+  const scan = events.find(event => event.type === 'agent-action' && event.action.action === 'find' &&
+    event.action.item === 'logs' && event.status === 'succeeded');
   const interruption = events.find(event => event.type === 'agent-model-error' && event.error === 'Low air. Surfacing.');
   const rescue = events.find(event => event.type === 'agent-action' && event.action.action === 'surface');
   assert.equal(craft.result, 'Crafted 8 spruce_planks.');
