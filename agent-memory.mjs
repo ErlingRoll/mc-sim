@@ -53,6 +53,11 @@ export class AgentMemory {
     if (this.blockedRoutes.length > 24) this.blockedRoutes.shift();
   }
 
+  recentlyVisited(dimension, position) {
+    return this.route.some(visit => visit.dimension === dimension &&
+      Math.hypot(position.x - visit.position[0], position.y - visit.position[1], position.z - visit.position[2]) < 3);
+  }
+
   recentEmptyScan(dimension, position, resource, range, terrain, now = Date.now()) {
     return this.emptyScans.some(scan => now - scan.at < 12_000 && scan.dimension === dimension &&
       scan.terrain === terrain && scan.position.equals(position) && scan.range >= range &&

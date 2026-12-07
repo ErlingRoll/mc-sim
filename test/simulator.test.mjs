@@ -257,6 +257,25 @@ test('exploration retries a falsely resolved path, while move reports it as unre
   await assert.rejects(executeAction(bot, { action: 'move', x: 35, z: 0 }, {}, signal), /before reaching the target/);
 });
 
+test('exploration can finish through a nearby passage after both long routes fail', async () => {
+  const bot = {
+    entity: { position: new Vec3(0, 64, 0) }, game: { dimension: 'overworld' },
+    blockAt: position => position.y < 64 ? { name: 'stone', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' },
+    pathfinder: { setGoal() {} },
+  };
+  let tries = 0;
+  bot.pathfinder.goto = async goal => {
+    if (++tries < 3) throw Object.assign(new Error('No path'), { name: 'NoPath' });
+    const [passage] = goal.goals;
+    bot.entity.position = new Vec3(passage.x, passage.y, passage.z);
+  };
+  const trace = {};
+  assert.match(await executeAction(bot, { action: 'explore', direction: 0 }, { exploreTarget: createExplorer(0) },
+    new AbortController().signal, trace), /nearby passage/);
+  assert.equal(tries, 3);
+  assert.deepEqual(trace.passage.reached, bot.entity.position.toArray());
+});
+
 test('unreachable coordinates are avoided locally and named mining tries another block', async () => {
   const origin = new Vec3(0, 64, 0);
   const blocked = new Vec3(6, 64, 0);

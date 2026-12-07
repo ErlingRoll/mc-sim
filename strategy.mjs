@@ -271,7 +271,7 @@ export function survivalDecision(bot, observation, recent, attempt) {
     if (pick !== 'wooden_pickaxe' && !has('raw_iron') && ironOre) return chooseFresh('mine', ironOre.name);
     if (!has('coal') && visible('coal_ore')) return chooseFresh('mine', 'coal_ore');
     if (has('raw_iron') && has('coal')) {
-      if (visible('furnace') && !has('iron_pickaxe')) return choose('smelt', 'raw_iron', { fuel: 'coal', count: 3 });
+      if (visible('furnace') && !has('iron_pickaxe')) return choose('smelt', 'raw_iron', { fuel: 'coal', count: Math.min(3, items.raw_iron) });
       if (has('furnace')) return chooseFresh('place', 'furnace');
       if ((items.cobblestone ?? 0) >= 8 && visible('crafting_table')) return craft('furnace');
     }

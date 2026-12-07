@@ -223,7 +223,9 @@ async function act(bot, action, context, phaseSignal, trace) {
   const air = action.action === 'surface' ? null : watchAir(bot, phaseSignal,
     stationaryActions.has(action.action) && context.stayAfloat?.());
   const quarry = action.action === 'mine' && action.item === 'stone' && action.x === undefined;
-  const timeout = action.action === 'surface' ? 10_000 : action.action === 'build_nether_portal' ? 55_000 : quarry ? 28_000 : 18_000;
+  // Furnace progress is watched separately because four items at 1 TPS take over 13 minutes.
+  const timeout = action.action === 'smelt' ? 900_000 : action.action === 'surface' ? 16_000 :
+    action.action === 'build_nether_portal' ? 55_000 : quarry ? 28_000 : 18_000;
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(new DOMException(
     action.action === 'surface' ? 'Surface recovery timed out.' : 'The operation was aborted due to timeout', 'TimeoutError',

@@ -4,6 +4,9 @@ import { isWater } from './swimming.mjs';
 const sides = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
 const cover = new Set(['grass_block', 'dirt', 'coarse_dirt', 'rooted_dirt', 'podzol', 'mycelium', 'moss_block', 'clay']);
 const hazards = new Set(['lava', 'magma_block', 'powder_snow', 'sand', 'red_sand', 'gravel']);
+const caveWall = new Set(['stone', 'deepslate', 'andesite', 'diorite', 'granite', 'tuff']);
+
+export const isIronOre = name => name === 'iron_ore' || name === 'deepslate_iron_ore';
 
 export function safeQuarryBlock(bot, position) {
   return [[0, 0, 0], [0, 1, 0], ...sides].every(offset => {
@@ -14,6 +17,22 @@ export function safeQuarryBlock(bot, position) {
 
 export function isQuarryCover(block) {
   return cover.has(block?.name);
+}
+
+export function ironAccess(bot, ore) {
+  if (!isIronOre(ore?.name) || !bot.world?.raycast || !bot.inventory?.items ||
+      !bot.inventory.items().some(stack => ore.canHarvest(stack.type))) return null;
+  const feet = bot.entity.position.floored();
+  if (!dryFooting(bot, feet) || !safeQuarryBlock(bot, ore.position)) return null;
+  const eye = bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0);
+  const toward = ore.position.offset(0.5, 0.5, 0.5).minus(eye);
+  const distance = toward.norm();
+  if (distance < 0.1 || distance > 4.25) return null;
+  const cover = bot.world.raycast(eye, toward.normalize(), distance);
+  if (!cover?.position || (!isQuarryCover(cover) && !caveWall.has(cover.name))) return null;
+  if (cover.position.distanceTo(ore.position) !== 1 || cover.position.equals(feet.offset(0, -1, 0)) ||
+      !safeQuarryBlock(bot, cover.position) || !bot.canDigBlock(cover)) return null;
+  return cover;
 }
 
 export function stoneAccess(bot) {

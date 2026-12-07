@@ -21,6 +21,89 @@ async function until(predicate, description, timeout = 15_000) {
   assert.fail('Timed out: ' + description);
 }
 
+test('Minecraft completes a furnace batch, exposes cave iron, and reaches shore around a bend', { timeout: 120_000 }, async t => {
+  await checkSetup();
+  const input = structuredClone(defaults);
+  input.teams = [input.teams[0]];
+  input.teams[0].agents.pop();
+  input.world = { mode: 'seeded', seed: '6040928' };
+  input.tickRate = 50;
+  const fixture = createServer((request, response) => {
+    request.resume();
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ choices: [{ message: { content: '{"action":"wait"}' } }] }));
+  }).listen(0, '127.0.0.1');
+  await once(fixture, 'listening');
+  const stateDir = await mkdtemp(join(tmpdir(), 'mc-sim-furnace-cave-'));
+  const run = new Run(readConfig(input, { modelReady: true }), {
+    port: Number(process.env.MC_SIM_TEST_PORT || '25579'), stateDir,
+    model: { name: 'fictional', url: new URL('http://127.0.0.1:' + fixture.address().port + '/chat/completions') },
+  });
+  t.after(async () => {
+    await run.exclusive(() => run.finish('stopped'));
+    await new Promise(resolve => fixture.close(resolve));
+  });
+  await run.start();
+  assert.equal(run.phase, 'running', run.error);
+  const [bot] = run.bots.values();
+  const act = (action, trace) => executeAction(bot, action, {}, AbortSignal.timeout(24_000), trace);
+  const countItem = name => bot.inventory.count(bot.registry.itemsByName[name].id, null);
+  const base = bot.entity.position.floored();
+  base.y = 181;
+  const at = (x, y, z) => base.offset(x, y, z);
+  const point = value => value.toArray().join(' ');
+  const fill = (first, last, name) => 'fill ' + point(first) + ' ' + point(last) + ' minecraft:' + name;
+  const set = (position, name) => 'setblock ' + point(position) + ' minecraft:' + name;
+  const teleport = position => 'tp SimAgent1 ' + point(position.offset(0.5, 0, 0.5));
+  await run.minecraft.batch([
+    'gamerule doMobSpawning false',
+    fill(at(-6, -1, -6), at(6, -1, 6), 'stone'),
+    teleport(base),
+    set(at(0, 0, 2), 'furnace'),
+    set(at(0, 0, -2), 'crafting_table'),
+    'give SimAgent1 minecraft:raw_iron 2',
+    'give SimAgent1 minecraft:coal 1',
+    'give SimAgent1 minecraft:stick 1',
+    'give SimAgent1 minecraft:stone_pickaxe 1',
+  ]);
+  await until(() => countItem('raw_iron') === 2 && bot.blockAt(at(0, 0, 2))?.name === 'furnace', 'raw iron and furnace are visible');
+  await assert.rejects(act({ action: 'smelt', item: 'raw_iron', fuel: 'coal', count: 3 }), /Need 1 more raw_iron/);
+  assert.equal(countItem('raw_iron'), 2);
+  assert.equal(await act({ action: 'smelt', item: 'raw_iron', fuel: 'coal', count: 2 }), 'Smelted 2 iron_ingot.');
+  await until(() => countItem('iron_ingot') === 2, 'both ingots are in the inventory');
+  assert.equal(await act({ action: 'craft', item: 'iron_sword' }), 'Crafted 1 iron_sword.');
+
+  const wall = at(1, 1, 0);
+  const ore = at(2, 1, 0);
+  await run.minecraft.batch([teleport(base), set(wall, 'stone'), set(ore, 'iron_ore')]);
+  await until(() => bot.blockAt(wall)?.name === 'stone' && bot.blockAt(ore)?.name === 'iron_ore', 'ore and its cover are visible to the world client');
+  const exposure = {};
+  assert.equal(await act({ action: 'mine', ...ore }, exposure), 'Mined iron_ore.');
+  assert.deepEqual(exposure.exposure.cover, wall.toArray());
+  await until(() => countItem('raw_iron') === 1, 'the exposed raw iron is collected');
+
+  await run.setTickRate(20);
+  const pool = at(0, 12, 0);
+  const poolAt = (dx, dy, dz) => pool.offset(dx, dy, dz);
+  const water = [[0, 0], [1, 0], [2, 0], [2, 1], [2, 2]];
+  await run.minecraft.batch([
+    fill(poolAt(-1, -1, -1), poolAt(3, -1, 4), 'stone'),
+    fill(poolAt(-1, 0, -1), poolAt(3, 1, 4), 'stone'),
+    ...water.flatMap(([dx, dz], index) => [
+      set(poolAt(dx, 0, dz), index === 0 ? 'water' : 'air'), set(poolAt(dx, 1, dz), 'air'),
+    ]),
+    set(poolAt(2, 1, 3), 'air'),
+    teleport(pool),
+  ]);
+  await until(() => bot.entity.isInWater && bot.blockAt(poolAt(2, 0, 2))?.name === 'water' &&
+    bot.blockAt(poolAt(2, 1, 3))?.name === 'air', 'flowing water has reached the bend and the ledge is clear');
+  const escape = {};
+  assert.equal(await act({ action: 'surface' }, escape), 'Surfaced and recovered air.', JSON.stringify(escape));
+  assert.equal(bot.entity.isInWater, false);
+  assert.deepEqual(bot.entity.position.floored().toArray(), poolAt(2, 1, 3).toArray());
+  assert.deepEqual(escape.recovery.shore, poolAt(2, 1, 3).toArray());
+});
+
 test('the ten additional goals are awarded for their Minecraft actions', { timeout: 150_000 }, async t => {
   const input = structuredClone(defaults);
   input.goals = ['obtain_log', 'craft_crafting_table', 'defeat_zombie', 'craft_campfire', 'equip_shield',

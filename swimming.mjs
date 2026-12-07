@@ -3,7 +3,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 export const lowAir = new Error('Low air. Surfacing.');
 const reserve = 10;
 const fullAir = 20;
-const directions = [[0, 0], [1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, 1], [-1, -1], [1, -1]];
 const waterBlocks = new Set(['water', 'bubble_column', 'kelp', 'kelp_plant', 'seagrass', 'tall_seagrass']);
 
 export function isWater(block) {
@@ -85,26 +84,37 @@ function findAir(bot, start, avoided) {
   return null;
 }
 
-function nearbyShore(bot) {
-  const start = bot.entity.position.floored();
-  for (let distance = 1; distance <= 12; distance++) {
-    for (const [dx, dz] of directions.slice(1)) {
-      const water = start.offset(dx * distance, 0, dz * distance);
-      for (const dy of [0, 1]) {
-        const feet = water.offset(0, dy, 0);
-        const stand = bot.blockAt(feet);
-        const head = bot.blockAt(feet.offset(0, 1, 0));
-        const floor = bot.blockAt(feet.offset(0, -1, 0));
-        if (stand?.name !== 'air' || head?.name !== 'air' || floor?.boundingBox !== 'block') continue;
-        let clear = true;
-        for (let step = 1; step < distance; step++) {
-          const offset = start.offset(dx * step, 0, dz * step);
-          if (bot.blockAt(offset)?.boundingBox !== 'empty' || bot.blockAt(offset.offset(0, 1, 0))?.boundingBox !== 'empty') {
-            clear = false;
-            break;
-          }
+const swimSides = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+
+function nearbyShore(bot, start, avoided) {
+  const queue = [{ feet: start, first: null }];
+  const visited = new Set([start.toString()]);
+  for (let i = 0; i < queue.length && i < 320; i++) {
+    const { feet, first } = queue[i];
+    for (const [dx, dz] of swimSides) {
+      const next = feet.offset(dx, 0, dz);
+      if (Math.abs(next.x - start.x) > 10 || Math.abs(next.z - start.z) > 10) continue;
+      const foot = bot.blockAt(next);
+      const head = bot.blockAt(next.offset(0, 1, 0));
+      if (swimSpace(head) && !isWater(head)) {
+        const floor = bot.blockAt(next.offset(0, -1, 0));
+        if (swimSpace(foot) && !isWater(foot) && floor?.boundingBox === 'block' &&
+            !['magma_block', 'cactus'].includes(floor.name) && !avoided.has(next.toString())) {
+          return { next: first ?? next, exit: next };
         }
-        if (clear) return feet.offset(0.5, 0, 0.5);
+        const upper = bot.blockAt(next.offset(0, 2, 0));
+        const aboveSwimmer = bot.blockAt(feet.offset(0, 2, 0));
+        const ledge = next.offset(0, 1, 0);
+        if (foot?.boundingBox === 'block' && !['magma_block', 'cactus'].includes(foot.name) &&
+            swimSpace(upper) && !isWater(upper) && swimSpace(aboveSwimmer) && !avoided.has(ledge.toString())) {
+          return { next: first ?? ledge, exit: ledge };
+        }
+      }
+      const key = next.toString();
+      if (!visited.has(key) && swimSpace(foot) && isWater(foot) && swimSpace(head) && !isWater(head) &&
+          (first || !avoided.has(key))) {
+        visited.add(key);
+        queue.push({ feet: next, first: first ?? next });
       }
     }
   }
@@ -114,6 +124,10 @@ function nearbyShore(bot) {
 export async function surface(bot, signal, trace = {}) {
   let shore;
   let shoreDeadline;
+  let shoreCell;
+  let shoreProgress;
+  let shoreProgressAt = 0;
+  const avoidedShore = new Set();
   let cell;
   let route;
   let searchAt = 0;
@@ -136,14 +150,60 @@ export async function surface(bot, signal, trace = {}) {
       trace.end = sample(state);
       if (state.air !== null) trace.lowestAir = Math.min(trace.lowestAir ?? state.air, state.air);
       const recovered = !state.submerged && (state.air === null || state.air >= fullAir);
-      if (recovered && !state.inWater) return 'Surfaced and recovered air.';
-      if (recovered && shore === undefined) {
-        shore = nearbyShore(bot);
-        shoreDeadline = performance.now() + 3500;
+      if (recovered && !state.inWater) {
+        const floor = bot.blockAt(bot.entity.position.floored().offset(0, -1, 0));
+        if (!shore || (bot.entity.onGround && floor?.boundingBox === 'block' && !isWater(floor))) {
+          return 'Surfaced and recovered air.';
+        }
+        // A jump can briefly raise the whole body out of the water.
+        // Wait to land before treating the shore as reached.
+        if (!bot.entity.onGround) {
+          bot.setControlState('forward', false);
+          bot.setControlState('jump', false);
+          await delay(100, undefined, { signal });
+          continue;
+        }
       }
-      if (recovered && (!shore || performance.now() > shoreDeadline)) return 'Surfaced in open water and recovered air.';
       const position = bot.entity.position;
       const currentCell = position.floored();
+      if (recovered) {
+        const now = performance.now();
+        shoreDeadline ??= now + 7000;
+        const next = shore?.next;
+        const reached = next && (() => {
+          const dx = position.x - next.x - 0.5;
+          const dz = position.z - next.z - 0.5;
+          const sx = next.x - shoreCell.x;
+          const sz = next.z - shoreCell.z;
+          // Flow can carry the bot past a waypoint between observations.
+          return Math.hypot(dx, dz) < 0.25 ||
+            (dx * sx + dz * sz >= 0 && Math.abs(dx * sz - dz * sx) < 0.24);
+        })();
+        if (!shoreCell || reached) {
+          const upper = currentCell.offset(0, 1, 0);
+          shoreCell = isWater(bot.blockAt(upper)) && !isWater(bot.blockAt(upper.offset(0, 1, 0))) ? upper : currentCell;
+          shoreProgress = position.clone();
+          shoreProgressAt = now;
+          shore = nearbyShore(bot, shoreCell, avoidedShore);
+        } else if (Math.hypot(position.x - shoreProgress.x, position.z - shoreProgress.z) >= 0.4) {
+          shoreProgress = position.clone();
+          shoreProgressAt = now;
+        } else if (shore && now - shoreProgressAt >= 1300) {
+          avoidedShore.add(shore.next.toString());
+          trace.reroutes++;
+          shore = nearbyShore(bot, shoreCell, avoidedShore);
+          shoreProgressAt = now;
+        }
+        if (!shore || now > shoreDeadline) {
+          trace.shoreOutcome = shore ? 'timed-out' : 'no-route';
+          return 'Surfaced in open water and recovered air.';
+        }
+        trace.shore = shore.exit.toArray();
+        trace.shoreWaypoint = shore.next.toArray();
+      } else if (state.submerged) {
+        shoreCell = undefined;
+        shore = undefined;
+      }
       if (state.submerged) {
         const now = performance.now();
         if (!currentCell.equals(cell ?? currentCell) || !progress) {
@@ -177,14 +237,17 @@ export async function surface(bot, signal, trace = {}) {
       const next = route?.next;
       const lateral = next && (next.x !== currentCell.x || next.z !== currentCell.z);
       const descending = next && next.y < currentCell.y;
-      const target = lateral ? next.offset(0.5, 0, 0.5) : !state.submerged ? shore : null;
+      const shoreStep = shore?.next;
+      const target = lateral ? next.offset(0.5, 0, 0.5) : !state.submerged && shoreStep ? shoreStep.offset(0.5, 0, 0.5) : null;
       if (target) {
         const { y } = bot.entity.position;
         await bot.lookAt(target.offset(0, y - target.y + (bot.entity.eyeHeight ?? 1.62), 0), true);
         signal.throwIfAborted();
       }
       bot.setControlState('forward', Boolean(target));
-      bot.setControlState('jump', state.inWater && !lateral && !descending);
+      const climb = shoreStep && (shoreStep.y > shoreCell.y ||
+        bot.blockAt(shoreCell.offset(0, -1, 0))?.boundingBox !== 'block');
+      bot.setControlState('jump', state.inWater && (shoreStep ? climb : !lateral && !descending));
       bot.setControlState('sneak', Boolean(descending));
       await delay(100, undefined, { signal });
     }

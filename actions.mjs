@@ -1,11 +1,12 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import pathfinder from 'mineflayer-pathfinder';
 import vec3 from 'vec3';
-import { surface } from './swimming.mjs';
+import { breathing, surface } from './swimming.mjs';
 import { craftRecipe } from './crafting.mjs';
-import { approachWaypoints, blockResource, dryFooting, isBlockEnclosed, rankedBlocks } from './resources.mjs';
-import { isQuarryCover, safeQuarryBlock, stoneAccess } from './quarry.mjs';
+import { approachWaypoints, blockResource, dryFooting, isBlockEnclosed, localPassages, rankedBlocks } from './resources.mjs';
+import { ironAccess, isIronOre, isQuarryCover, safeQuarryBlock, stoneAccess } from './quarry.mjs';
 import { mixedPlankRecipe, plankBatches, woodStock } from './woodcraft.mjs';
+import { smeltBatch } from './furnace.mjs';
 
 const { Vec3 } = vec3;
 const { GoalBlock, GoalCompositeAny, GoalLookAtBlock, GoalNear, GoalNearXZ, GoalGetToBlock } = pathfinder.goals;
@@ -22,15 +23,15 @@ const faces = {
 
 export const actionGuide = [
   'Each step is a JSON object with an action and the applicable fields below. Use exact Minecraft item/block names without the namespace.',
-  'explore — optional preferred direction in degrees (0 east, 90 south, 180 west, 270 north). Turns away from recently attempted routes.',
+  'explore — optional preferred direction in degrees (0 east, 90 south, 180 west, 270 north). Can try a nearby passage or swim to shore when a route is blocked.',
   'move — x, z, and optionally y (aim near a location, within 64 blocks per action)',
   'find — item (exact block name, logs for any tree log or stem, flowers for any flower), optional range in blocks (default 32, up to 48). Searches loaded terrain and favors reachable blocks. Hay bales use hay_block.',
-  'mine — item (exact block name, logs, or flowers), or precise x, y, z. Use item stone with a pickaxe to cut a short stair to shallow stone when available. Successful mining of wood, stone, or ripe wheat includes pickup. For other enclosed targets, first mine a reachable block next to them.',
+  'mine — item (exact block name, logs, or flowers), or precise x, y, z. With a pickaxe, can cut a short stair to shallow stone or expose nearby iron behind a single reachable block. Successful mining of wood, stone, iron ore, or ripe wheat includes pickup.',
   'craft — item, optional count (number of recipe executions, up to 8). Use item planks to turn any compatible wood in your inventory into planks. Wooden tools and other common wood recipes can use mixed planks.',
   'place — item, x, y, z for the supporting block, face (up/down/east/west/north/south); omit coordinates to place nearby',
   'till — x, y, z of a dirt or grass_block with air above. Uses a hoe from inventory.',
   'plant — item wheat_seeds and x, y, z of empty farmland. Crops grow naturally; use bone_meal on wheat if you have it.',
-  'smelt — item, fuel, optional count (up to 4), using a nearby furnace',
+  'smelt — item, fuel, optional count (up to 4). Waits until the requested batch is ready and collects it. Omit item to collect finished output only.',
   'equip — item, optional slot (hand, off-hand, head, torso, legs, feet)',
   'eat — optionally item; defaults to available food',
   'attack — required numeric entity field from attackTargets, for example {"action":"attack","entity":42} when 42 is a listed ID. Players require active PvP.',
@@ -123,6 +124,29 @@ async function collectDrop(bot, entity, walk, signal, confirmed) {
         if (collector === undefined && !confirmed?.()) throw error;
       } finally {
         walking = false;
+      }
+    }
+    if (confirmed && collector === undefined && !confirmed() && entity.isValid !== false) {
+      const position = bot.entity.position;
+      const feet = position.floored();
+      const target = entity.position.floored();
+      // A completed path can leave a drop just outside pickup range in
+      // a corner of the destination block. Close the last gap on safe ground.
+      if (feet.y === target.y && position.distanceTo(entity.position) <= 1.6 &&
+          dryFooting(bot, feet) && dryFooting(bot, target)) {
+        const eye = bot.entity.eyeHeight ?? 1.62;
+        await bot.lookAt(entity.position.offset(0, position.y - entity.position.y + eye, 0), true);
+        signal.throwIfAborted();
+        bot.setControlState('forward', true);
+        try {
+          const approach = performance.now() + 450;
+          while (collector === undefined && !confirmed() && entity.isValid !== false &&
+              bot.entity.position.distanceTo(entity.position) > 0.3 && performance.now() < approach) {
+            await delay(50, undefined, { signal });
+          }
+        } finally {
+          bot.setControlState('forward', false);
+        }
       }
     }
     // Minecraft starts some drops with a pickup delay. Wait for the server's collection packet.
@@ -263,6 +287,24 @@ export async function executeAction(bot, action, context, signal, trace = {}) {
     await bot.equip(itemInInventory(bot, name), slot);
     signal.throwIfAborted();
   };
+  const exposeIron = async (ore, cover) => {
+    trace.exposure = { target: ore.position.toArray(), cover: cover.position.toArray() };
+    const tool = bot.pathfinder.bestHarvestTool(cover);
+    if (tool) await equip(tool.name);
+    signal.throwIfAborted();
+    const current = bot.blockAt(cover.position);
+    if (current?.name !== cover.name || !safeQuarryBlock(bot, cover.position) || !safeQuarryBlock(bot, ore.position)) {
+      throw new Error('The iron approach changed. Check nearby blocks before mining again.');
+    }
+    if (!current.canHarvest(bot.heldItem?.type)) throw new Error('A better tool is needed to expose this iron.');
+    await bot.dig(current);
+    signal.throwIfAborted();
+    const exposed = bot.blockAt(ore.position);
+    if (exposed?.name !== ore.name || !bot.canDigBlock(exposed) || !bot.canSeeBlock(exposed)) {
+      throw new Error('Cleared a block beside the iron. Find a visible face before mining it.');
+    }
+    return exposed;
+  };
   const place = async (name, reference, face) => {
     const block = await reach(reference);
     await equip(name);
@@ -296,8 +338,27 @@ export async function executeAction(bot, action, context, signal, trace = {}) {
       } catch (error) {
         signal.throwIfAborted();
         if (!['NoPath', 'Timeout'].includes(error.name)) throw error;
+        if (bot.entity.isInWater) {
+          const result = await surface(bot, signal, trace.recovery = {});
+          if (!breathing(bot).inWater) return result;
+        }
         target = chooseTarget(true);
-        await go();
+        try {
+          await go();
+        } catch (retryError) {
+          signal.throwIfAborted();
+          if (!['NoPath', 'Timeout'].includes(retryError.name)) throw retryError;
+          const origin = bot.entity.position;
+          const dimension = bot.game.dimension;
+          const points = localPassages(bot, target).filter(point => !context.memory?.recentlyVisited(dimension, point) &&
+            !context.memory?.blockedRoute(dimension, origin, point, 'move')).slice(0, 16);
+          if (!points.length) throw retryError;
+          trace.passage = { candidates: points.map(point => point.toArray()) };
+          await travel(new GoalCompositeAny(points.map(point => new GoalBlock(point.x, point.y, point.z))));
+          const reached = bot.entity.position.floored();
+          trace.passage.reached = reached.toArray();
+          return 'Explored through a nearby passage to ' + reached + '.';
+        }
       }
       return 'Explored toward x ' + target.x + ', z ' + target.z + '.';
     }
@@ -330,6 +391,13 @@ export async function executeAction(bot, action, context, signal, trace = {}) {
         trace.scan.quarry = quarry.stone.toArray();
         return 'A short stair can reach stone at ' + quarry.stone + '. Use mine with item stone and a pickaxe. Other stone at ' + hits.join(', ');
       }
+      if (isIronOre(name) && candidates[0].rank > 0) {
+        const access = candidates.slice(0, 8).find(candidate => ironAccess(bot, candidate.block));
+        if (access) {
+          trace.scan.exposable = access.position.toArray();
+          return 'One block can be cleared to reach iron at ' + access.position + '. Mine it using those coordinates.';
+        }
+      }
       if (enclosed === candidates.length) return name + ' at ' + hits.join(', ') + '. The matches are enclosed. ' + enclosedApproach;
       return name + ' at ' + hits.join(', ') + (candidates[0].rank > 1 ? '. No clear approach found.' : '');
     }
@@ -338,8 +406,12 @@ export async function executeAction(bot, action, context, signal, trace = {}) {
       if (action.x !== undefined) {
         const position = coordinates(bot, action);
         const target = bot.blockAt(position);
-        if (target && isBlockEnclosed(bot, position)) throw new Error('The target is enclosed. ' + enclosedApproach);
-        block = await reach(target, true);
+        const cover = ironAccess(bot, target);
+        if (cover) block = await exposeIron(target, cover);
+        else {
+          if (target && isBlockEnclosed(bot, position)) throw new Error('The target is enclosed. ' + enclosedApproach);
+          block = await reach(target, true);
+        }
       } else {
         const resource = blockResource(bot.registry, item);
         const { name, ids } = resource;
@@ -348,6 +420,14 @@ export async function executeAction(bot, action, context, signal, trace = {}) {
         const quarry = name === 'stone' && targets[0].rank > 0 &&
           bot.inventory?.items?.().some(stack => /_pickaxe$/.test(stack.name)) ? stoneAccess(bot) : null;
         if (quarry) block = await cutStoneRoute(quarry);
+        if (!block && isIronOre(name) && targets[0].rank > 0) {
+          for (const target of targets.slice(0, 8)) {
+            const cover = ironAccess(bot, target.block);
+            if (!cover) continue;
+            block = await exposeIron(target.block, cover);
+            break;
+          }
+        }
         if (!block && targets.every(candidate => candidate.enclosed)) throw new Error('The nearby ' + name + ' is enclosed. ' + enclosedApproach);
         const candidates = targets.filter(candidate => !candidate.enclosed && candidate.rank !== 4);
         if (!block && !candidates.length) throw new Error('Recent routes to nearby ' + name + ' failed. Try another area.');
@@ -375,6 +455,7 @@ export async function executeAction(bot, action, context, signal, trace = {}) {
       if (!block.canHarvest(bot.heldItem?.type)) throw new Error('That block needs a better tool.');
       const ripeWheat = block.name === 'wheat' && Number(block.getProperties().age) === 7;
       const expected = ripeWheat ? ['wheat'] : block.name === 'stone' ? ['cobblestone', 'stone']
+        : isIronOre(block.name) ? ['raw_iron', block.name]
         : /_(log|wood|stem|hyphae)$/.test(block.name) ? [block.name] : [];
       const confirmed = expected.filter(name => bot.registry.itemsByName?.[name]);
       const before = Object.fromEntries(confirmed.map(name => [name, bot.inventory.count(bot.registry.itemsByName[name].id, null)]));
@@ -469,26 +550,10 @@ export async function executeAction(bot, action, context, signal, trace = {}) {
     case 'smelt': {
       const furnace = await bot.openFurnace(await reach(namedBlock(bot, 'furnace', 12)));
       try {
-        signal.throwIfAborted();
-        const available = furnace.outputItem();
-        if (available) {
-          const taken = await furnace.takeOutput();
-          return 'Collected ' + taken.name + ' from the furnace.';
-        }
-        if (!furnace.inputItem()) {
-          const input = itemInInventory(bot, item);
-          await furnace.putInput(input.type, null, Math.min(input.count, count(action.count, 4)));
-        }
-        signal.throwIfAborted();
-        if (!furnace.fuelItem() && furnace.fuel <= 0) {
-          const fuel = itemInInventory(bot, action.fuel);
-          await furnace.putFuel(fuel.type, null, Math.min(fuel.count, count(action.count, 4)));
-        }
-        while (!furnace.outputItem()) await delay(350, undefined, { signal });
-        const result = await furnace.takeOutput();
-        return 'Smelted ' + result.name + '.';
+        return await smeltBatch(bot, furnace, item, action.fuel, count(action.count, 4), signal);
       } finally {
-        if (bot.currentWindow) furnace.close();
+        if (bot.currentWindow === furnace) furnace.close();
+        else furnace.emit('close');
       }
     }
     case 'equip':

@@ -83,6 +83,24 @@ export function approachWaypoints(bot, target) {
   return points;
 }
 
+export function localPassages(bot, target) {
+  if (!bot.blockAt) return [];
+  const origin = bot.entity.position.floored();
+  const heading = Math.atan2(target.z - origin.z, target.x - origin.x);
+  const positions = [];
+  for (const range of [4, 6, 8]) {
+    for (const turn of [0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2, Math.PI]) {
+      const x = Math.round(Math.cos(heading + turn) * range);
+      const z = Math.round(Math.sin(heading + turn) * range);
+      for (const y of [0, 1, 2, 3, 4, -1, -2, -3]) {
+        const feet = origin.offset(x, y, z);
+        if (dryFooting(bot, feet)) positions.push(feet);
+      }
+    }
+  }
+  return positions;
+}
+
 export function isBlockEnclosed(bot, position) {
   return faces.every(([x, y, z]) => bot.blockAt?.(position.offset(x, y, z))?.shapes?.some(shape =>
     shape[0] === 0 && shape[1] === 0 && shape[2] === 0 && shape[3] === 1 && shape[4] === 1 && shape[5] === 1));
