@@ -19,6 +19,110 @@ async function until(predicate, description, timeout = 15_000) {
   assert.fail('Timed out: ' + description);
 }
 
+test('the flower goal credits the giver only for a fresh pickup by a rival', { timeout: 150_000 }, async t => {
+  const input = structuredClone(defaults);
+  input.goals = ['give_flower'];
+  input.teams[1].agents.pop();
+  input.world = { mode: 'seeded', seed: '6040928' };
+  const fixture = createServer((request, response) => {
+    request.resume();
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ choices: [{ message: { content: '{"action":"wait"}' } }] }));
+  }).listen(0, '127.0.0.1');
+  await once(fixture, 'listening');
+  const stateDir = await mkdtemp(join(tmpdir(), 'mc-sim-flowers-test-'));
+  const run = new Run(readConfig(input, { modelReady: true }), {
+    port: Number(process.env.MC_SIM_TEST_PORT || '25579'), stateDir,
+    model: { name: 'fictional', url: new URL('http://127.0.0.1:' + fixture.address().port + '/chat/completions') },
+  });
+  t.after(async () => {
+    await run.exclusive(() => run.finish('stopped'));
+    await new Promise(resolve => fixture.close(resolve));
+  });
+  await run.start();
+  assert.equal(run.phase, 'running', run.error);
+  const [cedar, ember, brook] = [...run.bots.values()];
+  const [amber, blue] = run.teams;
+  const center = cedar.entity.position.floored().offset(0.5, 0, 0.5);
+  center.y = 181;
+  const position = p => [p.x, p.y, p.z].join(' ');
+  const tp = (bot, p) => 'tp ' + bot.username + ' ' + position(p);
+  const away = center.offset(4, 0, 4);
+  const other = center.offset(-4, 0, 4);
+  await run.minecraft.batch([
+    'gamerule doMobSpawning false',
+    'execute at SimAgent1 run fill ~-6 180 ~-6 ~6 180 ~6 minecraft:stone',
+    tp(cedar, center), tp(ember, other), tp(brook, away),
+    'give SimAgent1 minecraft:dandelion 3', 'give SimAgent1 minecraft:peony[minecraft:custom_data={fixture:"preserved"}]',
+  ]);
+  const items = (bot, name) => bot.inventory.items().filter(item => item.name === name).reduce((sum, item) => sum + item.count, 0);
+  await until(() => items(cedar, 'dandelion') === 3 && cedar.entity.position.distanceTo(center) < 0.4, 'flower inventory and arena');
+  const throwFlower = async (bot, name) => {
+    const previous = new Set(Object.keys(cedar.entities));
+    await bot.look(0, 0, true);
+    await bot.toss(bot.registry.itemsByName[name].id, null, 1);
+    let drop;
+    await until(() => drop = Object.values(cedar.entities).find(entity => !previous.has(String(entity.id)) &&
+      entity.name === 'item' && entity.getDroppedItem?.()?.name === name), 'new ' + name + ' drop');
+    // Let the toss land before teleporting the recipient to the item.
+    await delay(1100);
+    return drop;
+  };
+  const pick = async (bot, drop, name) => {
+    const before = items(bot, name);
+    await run.minecraft.batch([tp(bot, drop.position)]);
+    await until(() => items(bot, name) > before, bot.username + ' picked up ' + name);
+    await delay(150);
+  };
+
+  const first = await throwFlower(cedar, 'dandelion');
+  await run.minecraft.batch(['summon minecraft:item ' + position(first.position) + ' {Item:{id:"minecraft:dandelion",count:1}}']);
+  let unrelated;
+  const findUnrelated = () => Object.values(cedar.entities).find(entity => entity.id !== first.id &&
+    entity.name === 'item' && entity.getDroppedItem?.()?.name === 'dandelion');
+  await until(() => unrelated = findUnrelated(), 'identical loose flower near the gift');
+  await delay(300);
+  assert.equal(findUnrelated()?.id, unrelated.id, 'the two identical flowers stay distinct');
+  await run.minecraft.batch(['tp ' + unrelated.uuid + ' ' + position(away)]);
+  await until(() => items(brook, 'dandelion') === 1, 'rival picked up an unrelated identical flower');
+  assert.equal(amber.progress.give_flower, undefined);
+  await pick(ember, first, 'dandelion');
+  assert.equal(amber.progress.give_flower, undefined);
+  await run.minecraft.batch([tp(ember, other), tp(brook, away)]);
+
+  const expired = await throwFlower(cedar, 'dandelion');
+  await run.minecraft.batch(['data merge entity ' + expired.uuid + ' {Age:310s}']);
+  await delay(250);
+  await pick(brook, expired, 'dandelion');
+  assert.equal(amber.progress.give_flower, undefined);
+  await run.minecraft.batch([tp(brook, away)]);
+
+  const distant = await throwFlower(cedar, 'dandelion');
+  const far = center.offset(-5, 0, 5);
+  await run.minecraft.batch([tp(cedar, far)]);
+  await until(() => cedar.entity.position.distanceTo(distant.position) > 8, 'giver moved out of handoff range');
+  await pick(brook, distant, 'dandelion');
+  assert.equal(amber.progress.give_flower, undefined);
+  await run.minecraft.batch([tp(cedar, center), tp(brook, away)]);
+
+  const gift = await throwFlower(cedar, 'peony');
+  await pick(brook, gift, 'peony');
+  await until(() => amber.progress.give_flower, 'giver earned the flower goal');
+  assert.equal(amber.progress.give_flower.agent, 'Cedar');
+  assert.equal(blue.progress.give_flower, undefined);
+  await run.minecraft.batch(['give SimAgent3 minecraft:peony[minecraft:custom_data={fixture:"preserved"}]']);
+  await until(() => brook.inventory.items().some(item => item.name === 'peony' && item.count === 2),
+    'gift tracking metadata was removed and the flower kept its custom data');
+
+  await run.minecraft.batch([tp(cedar, center.offset(4, 0, 0)), tp(brook, center)]);
+  await until(() => cedar.entity.position.distanceTo(center) > 3 &&
+    brook.entity.position.distanceTo(center) < 0.4, 'reciprocal handoff starting positions');
+  const reply = await throwFlower(brook, 'dandelion');
+  await pick(cedar, reply, 'dandelion');
+  await until(() => blue.progress.give_flower, 'rival earned the goal by reciprocating');
+  assert.equal(blue.progress.give_flower.agent, 'Brook');
+});
+
 test('vanilla server enforces grace and reports actual chat, plans, health and goals', { timeout: 240_000 }, async t => {
   await checkSetup();
   const observed = new Map();

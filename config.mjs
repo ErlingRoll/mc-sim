@@ -7,6 +7,7 @@ export const goalFlags = {
   diamond: 'Obtain a diamond',
   bread: 'Eat bread',
   enemy_kill: 'Kill an enemy player',
+  give_flower: 'Give a flower to a rival',
 };
 
 export const limits = {
@@ -94,6 +95,9 @@ export function readConfig(input, { modelReady = false } = {}) {
   if (typeof pvp?.enabled !== 'boolean') throw new Error('Set whether PvP is enabled.');
   if (goals.includes('enemy_kill') && (!pvp.enabled || roster.length < 2)) {
     throw new Error('Kill an enemy player requires PvP and at least two teams.');
+  }
+  if (goals.includes('give_flower') && roster.length < 2) {
+    throw new Error('Give a flower to a rival requires at least two teams.');
   }
   return {
     world: {

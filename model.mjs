@@ -1,4 +1,5 @@
 import { actionGuide } from './actions.mjs';
+import { flowerHandoffRange, flowerHandoffTicks } from './flowers.mjs';
 
 const openAIBase = 'https://api.openai.com/v1/';
 const generalText = /^(?:gpt-[56](?:\.\d+)?|gpt-4(?:o|\.1)|o[134])(?:-|$)/;
@@ -83,6 +84,9 @@ export function decisionMessages(instructions, observation) {
       ] : []),
       'PvP status is off when player combat is disabled for the entire run, grace when it will be enabled after remainingSeconds of active play, or active when it is enabled. Use grace to prepare, coordinate or avoid confrontation as your goals and instructions suggest. Only attack another player when PvP is active.',
       'For the diamond goal, acquire a diamond in your inventory. For bread, actually eat bread when hungry. For enemy_kill, defeat a player from a rival team after PvP activates.',
+      ...(observation.pendingGoals?.includes('give_flower') ? [
+        `For give_flower, gather any flower, approach a rival and use drop. The rival must pick up your exact drop while you are within ${flowerHandoffRange} blocks and within ${flowerHandoffTicks} game ticks of the drop. The flag goes to your team. A rival can decline or propose an exchange. This works with PvP off.`,
+      ] : []),
       ...(observation.pendingGoals?.includes('bread') ? [
         'If several searches for wheat or hay_block come back empty, try growing wheat. Break short_grass or tall_grass to look for wheat_seeds and collect the drop. Craft a hoe, till dirt or grass_block near water, and plant on that farmland. Do useful work while crops grow. Mine wheat at age 7 and use three wheat at a crafting table to make bread.',
       ] : []),

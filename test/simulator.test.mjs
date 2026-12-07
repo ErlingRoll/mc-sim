@@ -287,6 +287,15 @@ test('enemy kills require PvP and two teams, while diamond and bread stand alone
   assert.throws(() => readConfig(input), /requires PvP and at least two teams/);
 });
 
+test('flower gifting requires a rival team and works with PvP off', () => {
+  const input = config();
+  input.goals = ['give_flower'];
+  assert.equal(input.pvp.enabled, false);
+  assert.deepEqual(readConfig(input).goals, ['give_flower']);
+  input.teams.pop();
+  assert.throws(() => readConfig(input), /at least two teams/);
+});
+
 test('built-in agents eat bread and mine diamond ore when those are the goals', () => {
   const state = {
     items: { bread: 1, iron_pickaxe: 1 }, nearby: [], chatChannels: [], teammates: [],

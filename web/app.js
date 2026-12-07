@@ -113,7 +113,11 @@ function syncSetup() {
   setText(find('goal-count'), settings.goals.length ? settings.goals.length + ' selected' : 'Select at least one');
   const enemyGoalUnavailable = settings.goals.includes('enemy_kill') &&
     (!settings.pvp.enabled || settings.teams.length < 2);
-  find('goal-requirement').hidden = !enemyGoalUnavailable;
+  const flowerGoalUnavailable = settings.goals.includes('give_flower') && settings.teams.length < 2;
+  const requirement = enemyGoalUnavailable ? 'Kill an enemy player requires PvP and at least two teams.' :
+    flowerGoalUnavailable ? 'Give a flower to a rival requires at least two teams.' : '';
+  find('goal-requirement').hidden = !requirement;
+  setText(find('goal-requirement'), requirement);
   const agents = settings.teams.flatMap(team => team.agents);
   const openAISelected = settings.controller.provider === 'openai';
   const configured = settings.controller.provider === 'configured' && Boolean(state.model);
@@ -131,7 +135,7 @@ function syncSetup() {
   setText(find('controller-note'), modelNote);
   find('controller-note').hidden = !modelNote;
   find('retry-models').hidden = !openAISelected || !modelsError || loadingModels;
-  start.disabled = Boolean(busy || awaitingLauncher || state.setupError || inProgress(state.run) || !settings.goals.length || enemyGoalUnavailable ||
+  start.disabled = Boolean(busy || awaitingLauncher || state.setupError || inProgress(state.run) || !settings.goals.length || requirement ||
     (openAISelected && !openAIValid) ||
     (seeded && !seed.value.trim()) || (settings.pvp.enabled && (!grace.validity.valid || grace.value === '')) ||
     !settings.teams.length || settings.teams.some(team => !team.name.trim() || !team.agents.length) ||

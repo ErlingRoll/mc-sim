@@ -1,3 +1,6 @@
+import { flowers } from './flowers.mjs';
+
+const flowerItems = new Set(flowers);
 const log = /(?:_log|_stem)$/;
 const planks = /_planks$/;
 const foodMobs = new Set(['pig', 'cow', 'chicken', 'sheep', 'rabbit', 'cod', 'salmon']);
@@ -30,6 +33,7 @@ export function survivalDecision(bot, observation, recent, attempt) {
       text: pendingGoals.length ? 'I’m working toward ' + pendingGoals.map(goal => ({
         nether: 'the Nether', end: 'the End', trident: 'a trident',
         diamond: 'a diamond', bread: 'eating bread', enemy_kill: 'defeating a rival',
+        give_flower: 'giving a rival a flower',
       })[goal]).join(', ') + '.' : 'I completed the selected goals.',
     });
   }
@@ -44,6 +48,28 @@ export function survivalDecision(bot, observation, recent, attempt) {
   const hungry = food < 11 && nearby.find(entity => foodMobs.has(entity.name) && entity.distance < 15);
   if (hungry) return attack(hungry);
   if (last?.action === 'attack' && !last.success) return explore();
+
+  if (pendingGoals.includes('give_flower')) {
+    const justDropped = recent.slice(-3).some(step => step.action === 'drop' && flowerItems.has(step.item) && step.success);
+    if (!justDropped) {
+      const drop = nearby.find(entity => flowerItems.has(entity.item));
+      if (drop && (last?.action !== 'collect' || last.success)) return collect(drop);
+      const held = Object.keys(items).find(name => flowerItems.has(name));
+      const rival = nearby.find(entity => entity.type === 'player' && entity.player && entity.player !== 'Spectator' &&
+        !observation.teammates.includes(entity.player));
+      if (held && rival?.distance <= 3) return choose('drop', held);
+      if (held && rival) {
+        const [x, y, z] = rival.position;
+        return choose('move', undefined, { x, y, z });
+      }
+      const flower = observation.blocks.find(block => flowerItems.has(block.name));
+      if (!held && flower) {
+        const [x, y, z] = flower.position;
+        return choose('mine', flower.name, { x, y, z });
+      }
+    }
+    if (pendingGoals.length === 1) return justDropped ? choose('wait') : explore();
+  }
 
   const opponent = nearby.find(entity => entity.type === 'player' && entity.player !== 'Spectator' &&
     !observation.teammates.includes(entity.player) && entity.distance <= 8);

@@ -11,6 +11,7 @@ import { createExplorer } from './exploration.mjs';
 import { AgentMemory, isSearchMiss } from './agent-memory.mjs';
 import { goalFlags } from './config.mjs';
 import { breathing, lowAir, needsAir, watchAir } from './swimming.mjs';
+import { flowers } from './flowers.mjs';
 
 const landmarks = /(?:_log|_stem|_ore|portal|crafting_table|furnace|obsidian|^water$|^lava$|^gravel$|^stone$|^chest$|^wheat$|^hay_block$)/;
 const bareEntityName = entity => entity.name || entity.type;
@@ -151,6 +152,7 @@ export function waitForBot(bot, signal) {
 
 function observation(bot, agent, context, previous) {
   const items = inventory(bot);
+  const pendingGoals = context.pendingGoals();
   const blocks = new Map();
   if (!landmarkIds.has(bot.registry)) landmarkIds.set(bot.registry, bot.registry.blocksArray.filter(block => landmarks.test(block.name)));
   const known = landmarkIds.get(bot.registry);
@@ -174,6 +176,13 @@ function observation(bot, agent, context, previous) {
       blocks.set(block.name, { name: block.name, position: point(coord), properties: block.getProperties() });
     }
   }
+  if (pendingGoals.includes('give_flower')) {
+    const ids = flowers.map(name => bot.registry.blocksByName[name]?.id).filter(Number.isInteger);
+    for (const coord of bot.findBlocks({ matching: ids, maxDistance: 24, count: 8 })) {
+      const block = bot.blockAt(coord);
+      if (block && !blocks.has(block.name)) blocks.set(block.name, { name: block.name, position: point(coord) });
+    }
+  }
   return {
     name: agent.name, team: agent.teamName, dimension: bot.game.dimension,
     position: point(bot.entity.position), health: bot.health, food: bot.food,
@@ -190,7 +199,7 @@ function observation(bot, agent, context, previous) {
         distance: Math.round(entity.position.distanceTo(bot.entity.position)),
       };
     }),
-    teammates: context.teammates(), pendingGoals: context.pendingGoals(),
+    teammates: context.teammates(), pendingGoals,
     chatChannels: context.chatChannels, messages: context.messages(), pvp: context.pvp(),
     previous: previous.slice(-10),
   };

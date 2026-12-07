@@ -129,6 +129,7 @@ export class Run {
             if (position !== 'system') return;
             if (text === goalMessage(this.id, 'bread')) this.completeGoal(agent, 'bread');
             if (this.pvpActive && text === goalMessage(this.id, 'enemy_kill')) this.completeGoal(agent, 'enemy_kill');
+            if (text === goalMessage(this.id, 'give_flower')) this.completeGoal(agent, 'give_flower');
           });
           await waitForBot(bot, signal);
           bot.inventory.on('updateSlot', () => this.observe(agent, bot));
@@ -146,7 +147,8 @@ export class Run {
       }
       signal.throwIfAborted();
       await this.minecraft.batch([
-        ...(!this.restoring && this.config.goals.includes('enemy_kill') ? goalTeamCommands(this.teams) : []),
+        ...(!this.restoring && this.config.goals.some(goal => ['enemy_kill', 'give_flower'].includes(goal))
+          ? goalTeamCommands(this.teams) : []),
         ...this.agents.map(agent => 'gamemode survival ' + agent.username),
         'tick rate ' + this.tickRate,
       ]);
