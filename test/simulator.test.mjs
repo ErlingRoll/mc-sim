@@ -296,6 +296,33 @@ test('flower gifting requires a rival team and works with PvP off', () => {
   assert.throws(() => readConfig(input), /at least two teams/);
 });
 
+test('the new survival goals work alone and the built-in policy pursues each one', () => {
+  const input = config();
+  input.teams.pop();
+  const goals = ['craft_iron_sword', 'equip_gold_boots', 'die_to_iron_golem'];
+  input.goals = goals;
+  assert.deepEqual(readConfig(input).goals, goals);
+  const state = {
+    items: {}, nearby: [], chatChannels: [], teammates: [], dimension: 'overworld',
+    blocks: [{ name: 'crafting_table' }], health: 20, food: 20, pvp: { status: 'off' },
+  };
+  const decide = (goal, world) => survivalDecision({}, { ...state, ...world, pendingGoals: [goal] }, [], 2);
+  assert.deepEqual(decide('craft_iron_sword', { items: { iron_sword: 1, iron_ingot: 2, stick: 1 } }),
+    { action: 'craft', item: 'iron_sword' });
+  assert.deepEqual(decide('craft_iron_sword', {
+    items: { stone_pickaxe: 1, raw_iron: 1, coal: 1 }, blocks: [{ name: 'furnace' }],
+  }), { action: 'smelt', item: 'raw_iron', fuel: 'coal' });
+  assert.deepEqual(decide('equip_gold_boots', { items: { golden_boots: 1 } }),
+    { action: 'equip', item: 'golden_boots', slot: 'feet' });
+  assert.deepEqual(decide('equip_gold_boots', { items: { gold_ingot: 4 } }),
+    { action: 'craft', item: 'golden_boots' });
+  assert.deepEqual(decide('equip_gold_boots', {
+    items: { iron_pickaxe: 1 }, blocks: [{ name: 'deepslate_gold_ore' }],
+  }), { action: 'mine', item: 'deepslate_gold_ore' });
+  assert.deepEqual(decide('die_to_iron_golem', { nearby: [{ name: 'iron_golem', id: 7 }] }),
+    { action: 'attack', entity: 7 });
+});
+
 test('built-in agents eat bread and mine diamond ore when those are the goals', () => {
   const state = {
     items: { bread: 1, iron_pickaxe: 1 }, nearby: [], chatChannels: [], teammates: [],

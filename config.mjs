@@ -6,6 +6,9 @@ export const goalFlags = {
   trident: 'Obtain a trident',
   diamond: 'Obtain a diamond',
   bread: 'Eat bread',
+  craft_iron_sword: 'Craft an iron sword',
+  equip_gold_boots: 'Equip golden boots',
+  die_to_iron_golem: 'Die to an iron golem',
   enemy_kill: 'Kill an enemy player',
   give_flower: 'Give a flower to a rival',
 };

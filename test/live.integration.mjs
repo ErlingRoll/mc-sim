@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
+import { executeAction } from '../actions.mjs';
 import { defaults, readConfig } from '../config.mjs';
 import { checkSetup } from '../minecraft.mjs';
 import { Run } from '../run.mjs';
@@ -18,6 +19,84 @@ async function until(predicate, description, timeout = 15_000) {
   } while (performance.now() < end);
   assert.fail('Timed out: ' + description);
 }
+
+test('Minecraft confirms sword crafting, boots in the feet slot, and fatal iron golem damage', { timeout: 120_000 }, async t => {
+  const input = structuredClone(defaults);
+  input.goals = ['craft_iron_sword', 'equip_gold_boots', 'die_to_iron_golem'];
+  input.teams = [input.teams[0]];
+  input.world = { mode: 'seeded', seed: '6040928' };
+  const fixture = createServer((request, response) => {
+    request.resume();
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ choices: [{ message: { content: '{"action":"wait"}' } }] }));
+  }).listen(0, '127.0.0.1');
+  await once(fixture, 'listening');
+  const stateDir = await mkdtemp(join(tmpdir(), 'mc-sim-medium-goals-'));
+  const run = new Run(readConfig(input, { modelReady: true }), {
+    port: Number(process.env.MC_SIM_TEST_PORT || '25579'), stateDir,
+    model: { name: 'fictional', url: new URL('http://127.0.0.1:' + fixture.address().port + '/chat/completions') },
+  });
+  t.after(async () => {
+    await run.exclusive(() => run.finish('stopped'));
+    await new Promise(resolve => fixture.close(resolve));
+  });
+  await run.start();
+  assert.equal(run.phase, 'running', run.error);
+  const [cedar, ember] = [...run.bots.values()];
+  const progress = run.teams[0].progress;
+  const has = (bot, name) => bot.inventory.items().some(item => item.name === name);
+  const act = (bot, action) => executeAction(bot, action, {}, AbortSignal.timeout(12_000));
+  await run.minecraft.batch([
+    'gamerule doMobSpawning false',
+    'execute at SimAgent1 run fill ~-8 180 ~-8 ~8 180 ~8 minecraft:stone',
+    'execute at SimAgent1 run tp SimAgent1 ~ 181 ~',
+    'execute at SimAgent1 run tp SimAgent2 ~-5 ~ ~',
+    'execute at SimAgent1 run setblock ~1 ~ ~ minecraft:crafting_table',
+    'give SimAgent1 minecraft:iron_sword',
+    'give SimAgent1 minecraft:iron_ingot 2',
+    'give SimAgent1 minecraft:stick',
+    'give SimAgent2 minecraft:golden_boots',
+  ]);
+  await until(() => has(cedar, 'iron_sword') && has(cedar, 'iron_ingot') && has(cedar, 'stick') &&
+    has(ember, 'golden_boots') && cedar.entity.position.y === 181, 'items delivered to the arena');
+  await act(ember, { action: 'equip', item: 'golden_boots', slot: 'hand' });
+  assert.deepEqual(progress, {});
+  await act(cedar, { action: 'craft', item: 'iron_sword' });
+  await until(() => progress.craft_iron_sword, 'crafted sword goal');
+  assert.equal(progress.craft_iron_sword.agent, 'Cedar');
+  await act(ember, { action: 'equip', item: 'golden_boots', slot: 'feet' });
+  await until(() => progress.equip_gold_boots, 'equipped boots goal');
+  assert.equal(progress.equip_gold_boots.agent, 'Ember');
+
+  const arena = cedar.entity.position.floored().offset(0.5, 0, 0.5);
+  const golemPosition = arena.offset(0, 0, 2);
+  const coordinates = pos => [pos.x, pos.y, pos.z].join(' ');
+  const golemSelector = '@e[type=minecraft:iron_golem,tag=fixture_golem,limit=1]';
+  await run.minecraft.batch([
+    'summon minecraft:iron_golem ' + coordinates(golemPosition) + ' {NoAI:1b,Tags:["fixture_golem"]}',
+    'damage SimAgent1 1 minecraft:mob_attack by ' + golemSelector,
+  ]);
+  await until(() => cedar.health < 20, 'nonfatal golem hit');
+  assert.equal(progress.die_to_iron_golem, undefined);
+  const unrelatedDeath = once(cedar, 'death', { signal: AbortSignal.timeout(8000) });
+  await run.minecraft.batch(['kill SimAgent1']);
+  await unrelatedDeath;
+  await until(() => cedar.isAlive && cedar.health > 0, 'respawn after a different cause of death');
+  assert.equal(progress.die_to_iron_golem, undefined);
+
+  await run.minecraft.batch([
+    'tp SimAgent1 ' + coordinates(arena),
+    'data merge entity ' + golemSelector + ' {NoAI:0b}',
+    'attribute ' + golemSelector + ' minecraft:attack_damage base set 40',
+  ]);
+  let golem;
+  await until(() => cedar.entity.position.distanceTo(arena) < 0.5 &&
+    (golem = Object.values(cedar.entities).find(entity => entity.name === 'iron_golem' && entity.position.distanceTo(cedar.entity.position) < 3)),
+  'golem is in range of the respawned agent');
+  cedar.attack(golem);
+  await until(() => progress.die_to_iron_golem, 'death from an actual golem attack');
+  assert.equal(progress.die_to_iron_golem.agent, 'Cedar');
+});
 
 test('the flower goal credits the giver only for a fresh pickup by a rival', { timeout: 150_000 }, async t => {
   const input = structuredClone(defaults);

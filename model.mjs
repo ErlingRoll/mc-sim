@@ -84,6 +84,15 @@ export function decisionMessages(instructions, observation) {
       ] : []),
       'PvP status is off when player combat is disabled for the entire run, grace when it will be enabled after remainingSeconds of active play, or active when it is enabled. Use grace to prepare, coordinate or avoid confrontation as your goals and instructions suggest. Only attack another player when PvP is active.',
       'For the diamond goal, acquire a diamond in your inventory. For bread, actually eat bread when hungry. For enemy_kill, defeat a player from a rival team after PvP activates.',
+      ...(observation.pendingGoals?.includes('craft_iron_sword') ? [
+        'For craft_iron_sword, personally craft an iron_sword using two iron ingots and one stick at a crafting table.',
+      ] : []),
+      ...(observation.pendingGoals?.includes('equip_gold_boots') ? [
+        'For equip_gold_boots, acquire golden_boots by finding them or crafting from four gold ingots. Equip them in the feet slot.',
+      ] : []),
+      ...(observation.pendingGoals?.includes('die_to_iron_golem') ? [
+        'For die_to_iron_golem, find an iron golem and provoke it so it lands the fatal blow. Plan around dropping your carried items on death.',
+      ] : []),
       ...(observation.pendingGoals?.includes('give_flower') ? [
         `For give_flower, gather any flower, approach a rival and use drop. The rival must pick up your exact drop while you are within ${flowerHandoffRange} blocks and within ${flowerHandoffTicks} game ticks of the drop. The flag goes to your team. A rival can decline or propose an exchange. This works with PvP off.`,
       ] : []),

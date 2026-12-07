@@ -6,8 +6,26 @@ import { installFlowerTracking } from './flower-pack.mjs';
 const packFormat = 61; // Minecraft Java 1.21.4
 const namespace = 'mc_sim';
 const teamScore = 'mcsim_team';
+const ironGolem = { type: 'minecraft:iron_golem' };
+const individualCriteria = {
+  bread: { ate: { trigger: 'minecraft:consume_item', conditions: { item: { items: 'minecraft:bread' } } } },
+  craft_iron_sword: { crafted: { trigger: 'minecraft:recipe_crafted', conditions: { recipe_id: 'minecraft:iron_sword' } } },
+  equip_gold_boots: {
+    equipped: {
+      trigger: 'minecraft:tick',
+      conditions: { player: { equipment: { feet: { items: 'minecraft:golden_boots' } } } },
+    },
+  },
+  die_to_iron_golem: {
+    killed: {
+      trigger: 'minecraft:entity_killed_player',
+      conditions: { entity: ironGolem, killing_blow: { direct_entity: ironGolem } },
+    },
+  },
+};
 
 export const goalMessage = (runId, goal) => 'mc-sim:' + runId + ':' + goal;
+export const serverGoals = new Set([...Object.keys(individualCriteria), 'enemy_kill', 'give_flower']);
 
 function onTeam(number) {
   return { condition: 'minecraft:entity_scores', entity: 'this', scores: { [teamScore]: number } };
@@ -38,7 +56,7 @@ export function goalTeamCommands(teams) {
 }
 
 export async function installGoalPack(serverDir, runId, { goals, teams }) {
-  const events = ['bread', 'enemy_kill', 'give_flower'].filter(goal => goals.includes(goal));
+  const events = goals.filter(goal => serverGoals.has(goal));
   if (!events.length) return;
   const pack = join(serverDir, 'world', 'datapacks', 'mc-sim-goals');
   const data = join(pack, 'data', namespace);
@@ -46,12 +64,8 @@ export async function installGoalPack(serverDir, runId, { goals, teams }) {
   const functions = join(data, 'function');
   await Promise.all([mkdir(advancements, { recursive: true }), mkdir(functions, { recursive: true })]);
 
-  const definitions = [];
-  if (events.includes('bread')) {
-    definitions.push(['bread', 'bread', {
-      ate: { trigger: 'minecraft:consume_item', conditions: { item: { items: 'minecraft:bread' } } },
-    }]);
-  }
+  const definitions = events.filter(goal => Object.hasOwn(individualCriteria, goal))
+    .map(goal => [goal, goal, individualCriteria[goal]]);
   if (events.includes('enemy_kill')) {
     teams.forEach((_, ownIndex) => {
       const criteria = rivalCriteria(teams, ownIndex, 'minecraft:player_killed_entity');

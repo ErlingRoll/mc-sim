@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { agentInventory, itemSummary, openBot, controlAgent, waitForBot } from './agent.mjs';
 import { stopControls } from './actions.mjs';
 import { Minecraft } from './minecraft.mjs';
-import { goalMessage, goalTeamCommands, installGoalPack } from './goal-pack.mjs';
+import { goalMessage, goalTeamCommands, installGoalPack, serverGoals } from './goal-pack.mjs';
 import { OpenAIRate } from './openai-rate.mjs';
 import { saveCheckpoint, savedController } from './checkpoints.mjs';
 
@@ -119,6 +119,8 @@ export class Run {
       if (this.restoring) await this.minecraft.batch(['tick freeze']);
       signal.throwIfAborted();
       if (this.localBots) {
+        const goalMessages = new Map(this.config.goals.filter(goal => serverGoals.has(goal))
+          .map(goal => [goalMessage(this.id, goal), goal]));
         const connections = this.agents.map(async agent => {
           const bot = openBot(agent, this.port, this.agentContext(agent));
           if (this.restoring) bot.physicsEnabled = false;
@@ -127,9 +129,8 @@ export class Run {
           bot.on('health', () => this.observe(agent, bot));
           bot.on('messagestr', (text, position) => {
             if (position !== 'system') return;
-            if (text === goalMessage(this.id, 'bread')) this.completeGoal(agent, 'bread');
-            if (this.pvpActive && text === goalMessage(this.id, 'enemy_kill')) this.completeGoal(agent, 'enemy_kill');
-            if (text === goalMessage(this.id, 'give_flower')) this.completeGoal(agent, 'give_flower');
+            const goal = goalMessages.get(text);
+            if (goal && (goal !== 'enemy_kill' || this.pvpActive)) this.completeGoal(agent, goal);
           });
           await waitForBot(bot, signal);
           bot.inventory.on('updateSlot', () => this.observe(agent, bot));
