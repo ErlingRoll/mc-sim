@@ -40,6 +40,8 @@ Model-driven agents can execute up to four ordered steps from one request. The s
 
 Each model-driven agent carries private memory of its current objective, observed landmarks, and setbacks through the run, including across deaths and pauses. A restart starts fresh memory. Repeated failed attempts, movement stalls, route loops, or damage can interrupt a plan. The next request includes the reason and relevant observations so the agent can try another approach.
 
+Death interrupts the agent's current action or model request. After respawning, the next plan includes the agent's death count and its last death's location and Minecraft-reported cause when available. The run log records every death. Saving a simulation also saves that history for the agent.
+
 Directed exploration favors new routes near the requested heading. If the pathfinder cannot reach a destination, the agent tries a shorter route before replanning. Agents can scan loaded blocks up to 48 blocks away and receive a separate `no_match` result for empty scans in their observations and the run log. To pursue bread when local crops or hay are scarce, a model can use a hoe to till soil and plant wheat seeds. The simulator verifies that the agent picks up harvested wheat, and Minecraft verifies the bread-eating goal.
 
 Agents see their remaining air. When an agent is low on air in water, the controller interrupts its current action or model request and tries to swim to breathing room before planning again.

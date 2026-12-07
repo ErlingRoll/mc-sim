@@ -58,6 +58,7 @@ export class Run {
       return {
         ...agent, team: team.id, teamName: team.name, connected: false, action: 'Connecting', detail: '',
         strategy: saved?.strategy ?? null, objective: saved?.objective ?? null, replanReason: saved?.replanReason ?? null,
+        deathCount: saved?.deathCount ?? 0, lastDeath: saved?.lastDeath ?? null,
         achievedGoals: new Set(saved?.achievedGoals), savedPlanner: saved?.planner,
       };
     }));
@@ -119,7 +120,7 @@ export class Run {
       signal.throwIfAborted();
       if (this.localBots) {
         const connections = this.agents.map(async agent => {
-          const bot = openBot(agent, this.port);
+          const bot = openBot(agent, this.port, this.agentContext(agent));
           if (this.restoring) bot.physicsEnabled = false;
           this.bots.set(agent.id, bot);
           bot.on('game', () => this.observe(agent, bot));
@@ -233,6 +234,7 @@ export class Run {
       chat: [this.allChat, ...this.teamChat.values()].flat().sort((a, b) => a.id - b.id),
       agents: Object.fromEntries(this.agents.map(agent => [agent.id, {
         strategy: agent.strategy, objective: agent.objective, replanReason: agent.replanReason,
+        deathCount: agent.deathCount, lastDeath: agent.lastDeath,
         achievedGoals: [...agent.achievedGoals], planner: agent.checkpointPlanner?.() ?? agent.savedPlanner,
       }])),
     };

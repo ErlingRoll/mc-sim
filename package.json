@@ -10,7 +10,7 @@
     "setup": "node minecraft.mjs --setup",
     "start": "node monitor.mjs",
     "test": "node --test test/simulator.test.mjs",
-    "test:e2e": "node --test --test-concurrency=1 test/live.integration.mjs test/checkpoint.integration.mjs"
+    "test:e2e": "node --test --test-concurrency=1 test/live.integration.mjs test/checkpoint.integration.mjs test/death.integration.mjs"
   },
   "dependencies": {
     "@tweenjs/tween.js": "23.1.3",
@@ -19,6 +19,7 @@
     "events": "3.3.0",
     "mineflayer": "4.39.0",
     "mineflayer-pathfinder": "2.4.5",
+    "prismarine-chat": "1.13.0",
     "prismarine-viewer": "1.33.0",
     "socket.io": "4.8.4",
     "socket.io-client": "4.8.4",

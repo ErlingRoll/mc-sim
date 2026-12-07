@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import mineflayer from 'mineflayer';
 import pathfinder from 'mineflayer-pathfinder';
+import loadChatMessage from 'prismarine-chat';
 import { version } from './minecraft.mjs';
 import { minecraftViewDistance } from './camera-settings.mjs';
 import { executeAction, inventory, nearbyEntities, stopControls } from './actions.mjs';
@@ -17,6 +18,7 @@ const point = position => position.toArray().map(value => Math.round(value * 10)
 const landmarkIds = new WeakMap();
 const planFinished = 'Previous plan finished.';
 const resumed = 'Play resumed after an interruption.';
+const died = new Error('The agent died.');
 const actionFields = ['action', 'item', 'count', 'range', 'x', 'y', 'z', 'direction', 'entity', 'fuel', 'face', 'slot', 'channel'];
 
 function loggedAction(action) {
@@ -63,15 +65,18 @@ export function agentInventory(bot) {
   };
 }
 
-export function openBot(agent, port) {
+export function openBot(agent, port, context) {
   const bot = mineflayer.createBot({
     host: '127.0.0.1', port, version, username: agent.username, auth: 'offline',
     viewDistance: minecraftViewDistance, logErrors: false, hideErrors: true, checkTimeoutInterval: 45_000,
   });
   bot.loadPlugin(pathfinder.pathfinder);
   let view = 0;
+  let life = new AbortController();
+  let ChatMessage;
   bot.on('spawn', () => {
     view++;
+    if (life.signal.aborted) life = new AbortController();
     const moves = new pathfinder.Movements(bot);
     moves.canDig = false;
     moves.allow1by1towers = false;
@@ -85,9 +90,43 @@ export function openBot(agent, port) {
   bot.on('kicked', reason => { agent.detail = typeof reason === 'string' ? reason : 'Disconnected by Minecraft'; });
   bot.on('end', () => { agent.connected = false; });
   bot.on('spawn', () => { agent.connected = true; });
-  bot.on('death', () => { agent.detail = 'Respawning'; });
+  function recordDeath(message = null) {
+    if (life.signal.aborted) {
+      if (message && !agent.lastDeath.message) {
+        agent.lastDeath.message = message;
+        agent.detail = message;
+        context.record('agent-death-cause', { deathNumber: agent.deathCount, message });
+      }
+      return;
+    }
+    agent.lastDeath = {
+      number: ++agent.deathCount, message, dimension: bot.game?.dimension ?? null,
+      position: bot.entity?.position ? point(bot.entity.position) : null,
+    };
+    agent.action = 'Respawning';
+    agent.detail = message || '';
+    context.record('agent-death', { death: agent.lastDeath });
+    life.abort(died);
+  }
+  bot._client.on('death_combat_event', packet => {
+    if (packet.playerId !== bot.entity?.id) return;
+    let message;
+    try {
+      ChatMessage ??= loadChatMessage(bot.registry);
+      message = ChatMessage.fromNotch(packet.message).toString()
+        .replace(/\bSimAgent\d+\b/g, context.playerName)
+        .replace(/[\s\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 200);
+    } catch {
+      // Still record the death if Minecraft provides an unreadable cause.
+    }
+    recordDeath(message || null);
+  });
+  bot.on('death', () => recordDeath());
   bot.on('respawn', () => { view++; });
-  Object.defineProperty(bot, 'cameraView', { get: () => view });
+  Object.defineProperties(bot, {
+    cameraView: { get: () => view },
+    lifeSignal: { get: () => life.signal },
+  });
   return bot;
 }
 
@@ -137,6 +176,7 @@ function observation(bot, agent, context, previous) {
   return {
     name: agent.name, team: agent.teamName, dimension: bot.game.dimension,
     position: point(bot.entity.position), health: bot.health, food: bot.food,
+    deathCount: agent.deathCount, lastDeath: agent.lastDeath,
     breathing: breathing(bot),
     timeOfDay: bot.time.timeOfDay, items, blocks: [...blocks.values()],
     nearby: nearbyEntities(bot).slice(0, 32).map(entity => {
@@ -217,9 +257,10 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
   let modelObjective = saved?.modelObjective;
   let reason = saved ? 'Resumed a saved run.' : 'Started the run.';
   let attempt = saved?.attempt ?? 0;
+  let plannedDeaths = saved?.plannedDeaths ?? 0;
   const exploreTarget = createExplorer(undefined, saved?.exploration);
   const actionContext = { ...context, exploreTarget };
-  agent.checkpointPlanner = () => ({ recent, memory: memory.checkpoint(), modelStrategy, modelObjective, attempt,
+  agent.checkpointPlanner = () => ({ recent, memory: memory.checkpoint(), modelStrategy, modelObjective, attempt, plannedDeaths,
     exploration: exploreTarget.checkpoint() });
   const rememberAction = (action, { result, success, status }) => {
     agent.detail = result;
@@ -228,9 +269,14 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
   };
   while (!stopSignal.aborted && agent.connected) {
     const phaseSignal = context.phaseSignal();
-    if (!phaseSignal || !bot.isAlive || !bot.entity) {
+    const lifeSignal = bot.lifeSignal;
+    if (!phaseSignal || lifeSignal.aborted || !bot.isAlive || !bot.entity) {
       await delay(200, undefined, { signal: stopSignal }).catch(() => {});
       continue;
+    }
+    const workSignal = AbortSignal.any([phaseSignal, lifeSignal]);
+    if (agent.deathCount > plannedDeaths) {
+      reason = ['You died and respawned.', agent.lastDeath?.message].filter(Boolean).join(' ');
     }
     attempt++;
     if (needsAir(bot)) {
@@ -238,15 +284,20 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
       agent.action = 'Surfacing';
       agent.replanReason = lowAir.message;
       context.record('agent-plan', { attempt, source: 'emergency', reason: lowAir.message, steps: [action] });
-      const outcome = await runAction(bot, action, actionContext, phaseSignal, attempt, 1);
-      if (!phaseSignal.aborted) rememberAction(action, outcome);
+      const outcome = await runAction(bot, action, actionContext, workSignal, attempt, 1);
+      if (workSignal.aborted) {
+        reason = lifeSignal.aborted ? died.message : resumed;
+        continue;
+      }
+      rememberAction(action, outcome);
       const { success, result } = outcome;
-      reason = phaseSignal.aborted ? resumed : success ? 'Recovered air after surfacing.' : 'Surfacing failed. ' + result;
+      reason = success ? 'Recovered air after surfacing.' : 'Surfacing failed. ' + result;
       continue;
     }
     let state;
     let view;
     const snapshot = () => {
+      workSignal.throwIfAborted();
       if (!agent.connected || !bot.isAlive || !bot.entity) throw new Error('Agent is respawning.');
       view = bot.cameraView;
       state = observation(bot, agent, context, recent);
@@ -262,7 +313,7 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
     if (model) {
       agent.action = 'Planning';
       if (reason !== planFinished) agent.replanReason = reason;
-      const air = watchAir(bot, phaseSignal);
+      const air = watchAir(bot, workSignal);
       const started = performance.now();
       try {
         decision = await modelDecision(model, agent.instructions, snapshot, air.signal);
@@ -270,6 +321,7 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
       } catch (error) {
         context.record('agent-model-error', { attempt, model: model.name, durationMs: Math.round(performance.now() - started),
           interrupted: air.signal.aborted, error: (error.message || 'Model request interrupted.').slice(0, 240) });
+        if (lifeSignal.aborted) continue;
         if (air.signal.reason === lowAir) {
           reason = lowAir.message;
           continue;
@@ -286,9 +338,9 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
         air.close();
       }
     }
-    const interruption = () => phaseSignal.aborted || !agent.connected ? resumed :
+    const interruption = () => lifeSignal.aborted ? died.message : phaseSignal.aborted || !agent.connected ? resumed :
       needsAir(bot) ? lowAir.message : worldChange(bot, view, state, context);
-    if (!phaseSignal.aborted && agent.connected && bot.isAlive && bot.entity && !decision) snapshot();
+    if (!workSignal.aborted && agent.connected && bot.isAlive && bot.entity && !decision) snapshot();
     const changed = interruption();
     if (changed) {
       if (decision) context.record('agent-plan-discarded', { attempt, model: model.name, modelMs, reason: changed,
@@ -297,6 +349,7 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
       continue;
     }
     const usedModel = Boolean(decision);
+    if (usedModel || !model) plannedDeaths = agent.deathCount;
     const previousObjective = agent.objective;
     const previousStrategy = agent.strategy;
     if (usedModel) {
@@ -327,10 +380,10 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
       const before = progress(bot);
       agent.action = [action.action.replaceAll('_', ' '), action.item].filter(value => typeof value === 'string').join(' ').slice(0, 100);
       if (!agent.detail.startsWith('Model unavailable:') || agent.instructions || !model) agent.detail = '';
-      const outcome = await runAction(bot, action, actionContext, phaseSignal, attempt, index + 1);
+      const outcome = await runAction(bot, action, actionContext, workSignal, attempt, index + 1);
       const { success, result } = outcome;
-      if (phaseSignal.aborted) {
-        reason = resumed;
+      if (workSignal.aborted) {
+        reason = lifeSignal.aborted ? died.message : resumed;
         break;
       }
       rememberAction(action, outcome);
@@ -341,6 +394,6 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
         break;
       }
     }
-    if (!usedModel) await delay(300, undefined, { signal: phaseSignal }).catch(() => {});
+    if (!usedModel) await delay(300, undefined, { signal: workSignal }).catch(() => {});
   }
 }

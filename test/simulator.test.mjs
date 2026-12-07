@@ -135,6 +135,8 @@ test('checkpoint claims are exclusive, failed restores can retry, and saved runs
   await mkdir(world, { recursive: true });
   await writeFile(join(world, 'level.dat'), 'fixture');
   const [agent] = run.agents;
+  agent.deathCount = 1;
+  agent.lastDeath = { number: 1, message: 'Cedar drowned', dimension: 'overworld', position: [2, 61, 3] };
   const explore = createExplorer(0);
   const memory = new AgentMemory();
   memory.observe({ dimension: 'overworld', blocks: [{ name: 'chest', position: [5, 65, 2] }] });
@@ -148,6 +150,9 @@ test('checkpoint claims are exclusive, failed restores can retry, and saved runs
   assert.equal(concurrent.filter(result => result.status === 'rejected').length, 1);
   assert.equal(claim.checkpoint.config.world.resolvedSeed, run.config.world.resolvedSeed);
   assert.equal(claim.checkpoint.agents[agent.id].planner.attempt, 11);
+  const restoredRun = new Run(claim.checkpoint.config, { port: 25568, stateDir: dir, model: run.model, checkpoint: claim.checkpoint });
+  assert.equal(restoredRun.agents[0].deathCount, 1);
+  assert.deepEqual(restoredRun.agents[0].lastDeath, agent.lastDeath);
   assert.deepEqual(new AgentMemory(claim.checkpoint.agents[agent.id].planner.memory).snapshot('overworld').landmarks[0].position, [5, 65, 2]);
   const restoredExplorer = createExplorer(undefined, claim.checkpoint.agents[agent.id].planner.exploration);
   assert.deepEqual(restoredExplorer(first, 'overworld'), explore(first, 'overworld'));
