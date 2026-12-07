@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { parseArgs, parseEnv } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { createCameras } from './camera.mjs';
-import { defaults, goalFlags, limits, readConfig, wholeNumber } from './config.mjs';
+import { defaults, goalDetails, goalFlags, limits, readConfig, wholeNumber } from './config.mjs';
 import { checkSetup, version, runtime } from './minecraft.mjs';
 import { modelFromEnvironment, openAIFromEnvironment, selectController } from './model.mjs';
 import { Run } from './run.mjs';
@@ -114,7 +114,7 @@ export async function launchDashboard({
     if (request.method === 'GET' && path === '/api/state') {
       const inventoryFor = new Set(searchParams.getAll('inventory').slice(0, limits.agents));
       return json(response, 200, {
-        version, minecraftPort, setupError, goalFlags, limits,
+        version, minecraftPort, setupError, goalFlags, goalDetails, limits,
         defaults: { ...defaults, controller: { provider: model ? 'configured' : 'builtin' } },
         model: model?.name ?? null, openAIReady: Boolean(openAI), run: current?.snapshot(inventoryFor) ?? null,
         savedRuns: await listCheckpoints(stateDir), closing, launcherId, launcherPid: process.pid,

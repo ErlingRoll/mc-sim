@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import vec3 from 'vec3';
-import { defaults, goalFlags, minecraftSeed, readConfig } from '../config.mjs';
+import { defaults, goalDetails, goalFlags, minecraftSeed, readConfig } from '../config.mjs';
 import { decisionMessages, modelDecision, modelFromEnvironment, openAIFromEnvironment, selectController } from '../model.mjs';
 import { ActiveClock, Run, observedGoals } from '../run.mjs';
 import { survivalDecision } from '../strategy.mjs';
@@ -436,6 +436,7 @@ test('all twenty goals can be selected and the built-in policy can act on the ne
   input.goals = Object.keys(goalFlags);
   input.pvp.enabled = true;
   assert.equal(input.goals.length, 20);
+  assert.deepEqual(input.goals.map(goal => goalDetails[goal].points), Array.from({ length: 20 }, (_, index) => index + 1));
   assert.deepEqual(readConfig(input).goals, input.goals);
   const state = {
     items: {}, nearby: [], blocks: [], chatChannels: [], teammates: [], dimension: 'overworld',
@@ -554,18 +555,70 @@ test('the public scoreboard updates for every team while individual goals stay s
   const publicScore = run.agentContext(cedar).scoreboard();
   assert.deepEqual(publicScore, {
     goals: ['nether', 'trident'],
-    teams: [{ id: 'team-1', name: 'Amber', completedGoals: ['nether'] }, { id: 'team-2', name: 'Blue', completedGoals: [] }],
+    goalDetails: { nether: goalDetails.nether, trident: goalDetails.trident },
+    teams: [{ id: 'team-1', name: 'Amber', score: 16, completedGoals: ['nether'] },
+      { id: 'team-2', name: 'Blue', score: 0, completedGoals: [] }],
   });
   for (const agent of run.agents) {
     const context = run.agentContext(agent);
     assert.deepEqual(context.scoreboard(), publicScore);
     assert.deepEqual(context.chatChannels, []);
+    assert.equal(context.flowerCooldown(), undefined);
   }
   assert.deepEqual(initial.teams[0].completedGoals, []);
   run.observe(ember, bot);
   assert.deepEqual(run.agentContext(ember).pendingGoals(), ['trident']);
   assert.equal(run.snapshot().teams[0].progress.nether.agent, 'Cedar');
   assert.deepEqual(run.agentContext(ember).scoreboard(), publicScore);
+});
+
+test('flower points share one active-play cooldown per team and preserve legacy checkpoint credit', () => {
+  const input = config();
+  input.goals = ['give_flower', 'nether'];
+  let now = 0;
+  const run = new Run(readConfig(input), { port: 25568, stateDir: '.', model: null });
+  run.phase = 'running';
+  run.clock = new ActiveClock(() => now);
+  run.clock.resume();
+  const [cedar, ember, brook] = run.agents;
+  for (const agent of run.agents) agent.connected = true;
+  const ready = agent => run.agentContext(agent).flowerCooldown().remainingSeconds;
+  run.completeGoal(cedar, 'give_flower');
+  run.completeGoal(ember, 'give_flower');
+  assert.deepEqual([ready(cedar), ready(ember), ready(brook)], [60, 60, 0]);
+  assert.deepEqual(run.agentContext(ember).pendingGoals(), ['nether']);
+  assert.deepEqual(run.snapshot().teams.map(team => team.score), [4, 0]);
+
+  now = 10_000;
+  run.completeGoal(brook, 'give_flower');
+  run.completeGoal(ember, 'nether');
+  run.clock.pause();
+  now += 100_000;
+  assert.deepEqual([ready(cedar), ready(brook)], [50, 60]);
+  run.clock.resume();
+  now += 49_999;
+  run.completeGoal(ember, 'give_flower');
+  assert.deepEqual(run.snapshot().teams.map(team => team.score), [20, 4]);
+  now += 1;
+  assert.deepEqual(run.agentContext(ember).pendingGoals(), ['give_flower']);
+  run.completeGoal(ember, 'give_flower');
+  assert.deepEqual(run.snapshot().teams.map(team => team.score), [24, 4]);
+  assert.equal(run.snapshot().teams[0].progress.give_flower.count, 2);
+
+  const checkpoint = structuredClone(run.checkpoint());
+  delete checkpoint.progress['team-2'].give_flower.count;
+  checkpoint.agents[brook.id].achievedGoals.push('give_flower');
+  const restored = new Run(run.config, { port: 25568, stateDir: '.', model: null, checkpoint });
+  assert.deepEqual(restored.snapshot().teams, run.snapshot().teams.map(team => team.id === 'team-2'
+    ? { ...team, progress: checkpoint.progress[team.id] } : team));
+  assert.deepEqual(restored.agentContext(brook).flowerCooldown(), { remainingSeconds: 10 });
+  restored.clock.past += 10_000;
+  restored.phase = 'running';
+  const restoredBrook = restored.agents.find(agent => agent.id === brook.id);
+  restoredBrook.connected = true;
+  assert.ok(restored.agentContext(restoredBrook).pendingGoals().includes('give_flower'));
+  restored.completeGoal(restoredBrook, 'give_flower');
+  assert.equal(restored.snapshot().teams[1].score, 8);
 });
 
 test('an agent keeps its own landmarks and setbacks and finds unproductive routes', () => {

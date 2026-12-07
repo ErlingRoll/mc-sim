@@ -68,6 +68,7 @@ body { margin: 0; background: #161917; }
   }
   #minecraft-sim :is(input[type="checkbox"], input[type="radio"]) { width: 16px; height: 16px; margin: 0; flex: 0 0 16px; accent-color: var(--sim-accent); }
   #minecraft-sim .sim-goals { padding: 0 14px; display: grid; gap: 7px; }
+  #minecraft-sim .sim-goal-cost { margin-inline-start: auto; text-align: end; flex: 0 0 auto; }
   #minecraft-sim .sim-goal-note { padding: 10px 14px 14px; }
   #minecraft-sim .sim-chat-options { display: grid; gap: 7px; padding: 0 14px 14px; }
   #minecraft-sim .sim-chat-options small { display: block; }
@@ -96,14 +97,14 @@ body { margin: 0; background: #161917; }
     border: 1px solid transparent; border-radius: 6px; background: transparent; font-weight: 650;
   }
   #minecraft-sim .sim-team-name input:hover { border-color: var(--sim-edge); }
-  #minecraft-sim :is(.sim-team, .sim-camera, .sim-chat-message, .sim-map-entry)[data-team="0"] { --team-ink: var(--team-0); }
-  #minecraft-sim :is(.sim-team, .sim-camera, .sim-chat-message, .sim-map-entry)[data-team="1"] { --team-ink: var(--team-1); }
-  #minecraft-sim :is(.sim-team, .sim-camera, .sim-chat-message, .sim-map-entry)[data-team="2"] { --team-ink: var(--team-2); }
-  #minecraft-sim :is(.sim-team, .sim-camera, .sim-chat-message, .sim-map-entry)[data-team="3"] { --team-ink: var(--team-3); }
-  #minecraft-sim :is(.sim-team, .sim-camera, .sim-chat-message, .sim-map-entry)[data-team="4"] { --team-ink: var(--team-4); }
-  #minecraft-sim :is(.sim-team, .sim-camera, .sim-chat-message, .sim-map-entry)[data-team="5"] { --team-ink: var(--team-5); }
-  #minecraft-sim :is(.sim-team, .sim-camera, .sim-chat-message, .sim-map-entry)[data-team="6"] { --team-ink: var(--team-6); }
-  #minecraft-sim :is(.sim-team, .sim-camera, .sim-chat-message, .sim-map-entry)[data-team="7"] { --team-ink: var(--team-7); }
+  #minecraft-sim [data-team="0"] { --team-ink: var(--team-0); }
+  #minecraft-sim [data-team="1"] { --team-ink: var(--team-1); }
+  #minecraft-sim [data-team="2"] { --team-ink: var(--team-2); }
+  #minecraft-sim [data-team="3"] { --team-ink: var(--team-3); }
+  #minecraft-sim [data-team="4"] { --team-ink: var(--team-4); }
+  #minecraft-sim [data-team="5"] { --team-ink: var(--team-5); }
+  #minecraft-sim [data-team="6"] { --team-ink: var(--team-6); }
+  #minecraft-sim [data-team="7"] { --team-ink: var(--team-7); }
   #minecraft-sim .sim-team-add { flex: 0 0 auto; }
   #minecraft-sim .sim-agent-list { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
   #minecraft-sim .sim-agent { display: grid; gap: 8px; min-width: 0; padding: 9px; border: 1px solid var(--sim-edge); border-radius: 6px; background: var(--sim-raised); }
@@ -111,6 +112,9 @@ body { margin: 0; background: #161917; }
   #minecraft-sim .sim-remove { padding-inline: 6px; border-color: transparent; background: transparent; color: var(--sim-soft); font-size: 12px; }
   #minecraft-sim .sim-no-agents { grid-column: 1 / -1; padding-bottom: 6px; }
   #minecraft-sim .sim-run-body { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 14px; padding: 0 14px 14px; }
+  #minecraft-sim #sim-team-scores { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0 14px 14px; list-style: none; }
+  #minecraft-sim #sim-team-scores li { display: flex; align-items: center; gap: 10px; padding: 5px 9px; border: 1px solid var(--sim-edge); border-radius: 6px; overflow-wrap: anywhere; }
+  #minecraft-sim :is(#sim-team-scores li, .sim-progress-team header) strong { color: var(--team-ink, var(--sim-text)); white-space: nowrap; font-variant-numeric: tabular-nums; }
   #minecraft-sim .sim-run-meta { display: grid; min-width: 0; gap: 2px; }
   #minecraft-sim #sim-run-seed { overflow-wrap: anywhere; }
   #minecraft-sim .sim-run-interactions, #minecraft-sim .sim-run-buttons { display: flex; align-items: end; gap: 7px; flex-wrap: wrap; }
@@ -214,9 +218,12 @@ body { margin: 0; background: #161917; }
   #minecraft-sim #sim-progress { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(235px,100%),1fr)); gap: 10px; padding: 0 14px 14px; }
   #minecraft-sim #sim-progress:empty { display: none; }
   #minecraft-sim .sim-progress-team { min-width: 0; padding: 9px 11px; border: 1px solid var(--sim-edge); border-radius: 6px; }
+  #minecraft-sim .sim-progress-team header { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
   #minecraft-sim .sim-progress-team h3 { color: var(--sim-text); font-size: 14px; overflow-wrap: anywhere; }
   #minecraft-sim .sim-progress-team ul { padding: 0; margin: 6px 0 0; list-style: none; }
   #minecraft-sim .sim-progress-team li { display: flex; justify-content: space-between; gap: 10px; padding: 4px 0; align-items: center; }
+  #minecraft-sim .sim-progress-team li small { display: block; }
+  #minecraft-sim .sim-progress-team li > span:last-child { text-align: end; flex-shrink: 0; }
   #minecraft-sim .sim-no-run { padding: 0 14px 14px; }
   #minecraft-sim .sim-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   @media (min-width: 1760px) {

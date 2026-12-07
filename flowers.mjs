@@ -7,3 +7,4 @@ export const flowers = [
 ];
 export const flowerHandoffRange = 8;
 export const flowerHandoffTicks = 300;
+export const flowerCooldownSeconds = 60;

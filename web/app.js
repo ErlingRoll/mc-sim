@@ -248,6 +248,11 @@ function renderTeams() {
   if (savedFocus) roster.querySelector('[data-focus="' + savedFocus + '"]')?.focus();
 }
 
+function goalCost(goal) {
+  const { points, difficulty } = state.goalDetails[goal];
+  return difficulty + ' · ' + points + ' pt' + (points === 1 ? '' : 's');
+}
+
 function initialize() {
   settings = readSettings(state.defaults);
   if (state.model) controller.append(new Option(state.model + ' · configured server', 'configured'));
@@ -263,7 +268,7 @@ function initialize() {
     box.type = 'checkbox';
     box.value = value;
     box.checked = settings.goals.includes(value);
-    row.append(box, element('span', '', label));
+    row.append(box, element('span', '', label), element('small', 'sim-muted sim-goal-cost', goalCost(value)));
     goals.append(row);
   }
   for (const radio of document.querySelectorAll('input[name="sim-world"]')) {
@@ -491,24 +496,44 @@ function renderProgress(run) {
   lastProgress = key;
   find('no-run').hidden = Boolean(run);
   const container = find('progress');
+  const totals = find('team-scores');
+  totals.hidden = !run;
   container.replaceChildren();
+  totals.replaceChildren();
   if (!run) return;
   const goals = Object.keys(state.goalFlags).filter(goal => run.goals.includes(goal));
-  for (const team of run.teams) {
+  for (const [index, team] of run.teams.entries()) {
+    const total = element('li');
+    total.dataset.team = index;
+    total.append(element('span', '', team.name), element('strong', '', team.score + ' pts'));
+    totals.append(total);
     const box = element('section', 'sim-progress-team');
+    box.dataset.team = index;
+    const heading = element('header');
+    heading.append(element('h3', '', team.name), element('strong', '', team.score + ' pts'));
     const list = element('ul');
     for (const goal of goals) {
       const hit = team.progress[goal];
       const row = element('li');
-      row.append(element('span', '', state.goalFlags[goal]));
+      const description = element('span', '', state.goalFlags[goal]);
+      description.append(element('small', 'sim-muted', goalCost(goal)));
+      row.append(description);
       const status = element('span', hit ? 'sim-achieved' : 'sim-muted', hit ? 'Done' : 'Pending');
+      if (goal === 'give_flower') {
+        const remaining = team.flowerCooldown.remainingSeconds;
+        status.textContent = (hit?.count ?? (hit ? 1 : 0)) + ' scored';
+        status.append(element('small', 'sim-muted', remaining ? 'Ready in ' + remaining + 's' : 'Ready'));
+      }
       if (hit) status.title = hit.agent + ' at ' + duration(hit.elapsedMs);
       row.append(status);
       list.append(row);
     }
     const complete = run.goals.every(goal => team.progress[goal]);
-    box.append(element('h3', '', team.name), list);
-    if (complete) box.append(element('p', 'sim-achieved sim-muted', 'All selected goals complete'));
+    box.append(heading, list);
+    if (complete) {
+      const label = run.goals.includes('give_flower') ? 'All selected goals scored at least once' : 'All selected goals complete';
+      box.append(element('p', 'sim-achieved sim-muted', label));
+    }
     container.append(box);
   }
 }

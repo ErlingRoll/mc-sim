@@ -7,6 +7,7 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { executeAction } from '../actions.mjs';
+import { claimCheckpoint } from '../checkpoints.mjs';
 import { defaults, readConfig } from '../config.mjs';
 import { checkSetup } from '../minecraft.mjs';
 import { Run } from '../run.mjs';
@@ -187,7 +188,7 @@ test('Minecraft confirms sword crafting, boots in the feet slot, and fatal iron 
   assert.equal(progress.die_to_iron_golem.agent, 'Cedar');
 });
 
-test('the flower goal credits the giver only for a fresh pickup by a rival', { timeout: 150_000 }, async t => {
+test('fresh flowers picked up by rivals score repeatedly with a private team cooldown', { timeout: 150_000 }, async t => {
   const input = structuredClone(defaults);
   input.goals = ['give_flower'];
   input.chat = { team: false, all: false };
@@ -205,23 +206,29 @@ test('the flower goal credits the giver only for a fresh pickup by a rival', { t
   }).listen(0, '127.0.0.1');
   await once(fixture, 'listening');
   const stateDir = await mkdtemp(join(tmpdir(), 'mc-sim-flowers-test-'));
-  const run = new Run(readConfig(input, { modelReady: true }), {
+  const options = {
     port: Number(process.env.MC_SIM_TEST_PORT || '25579'), stateDir,
     model: { name: 'fictional', url: new URL('http://127.0.0.1:' + fixture.address().port + '/chat/completions') },
-  });
+  };
+  const run = new Run(readConfig(input, { modelReady: true }), options);
+  let activeRun = run;
   t.after(async () => {
-    await run.exclusive(() => run.finish('stopped'));
+    await activeRun.exclusive(() => activeRun.finish('stopped'));
     await new Promise(resolve => fixture.close(resolve));
   });
   await run.start();
   assert.equal(run.phase, 'running', run.error);
-  const [cedar, ember, brook] = [...run.bots.values()];
+  let [cedar, ember, brook] = [...run.bots.values()];
   const [amber, blue] = run.teams;
   const everyoneSees = (...completed) => ['Cedar', 'Ember', 'Brook'].every(name =>
     completed.every((goals, index) =>
       observations.get(name)?.scoreboard?.teams[index]?.completedGoals.join(',') === goals.join(',')));
   await until(() => everyoneSees([], []), 'every agent sees both teams on the public scoreboard');
-  for (const state of observations.values()) assert.deepEqual(state.chatChannels, []);
+  for (const state of observations.values()) {
+    assert.deepEqual(state.chatChannels, []);
+    assert.deepEqual(state.flowerCooldown, { remainingSeconds: 0 });
+    assert.deepEqual(state.scoreboard.goalDetails.give_flower, { label: 'Give a flower to a rival', points: 4, difficulty: 'Easy' });
+  }
   const center = cedar.entity.position.floored().offset(0.5, 0, 0.5);
   center.y = 181;
   const position = p => [p.x, p.y, p.z].join(' ');
@@ -249,7 +256,7 @@ test('the flower goal credits the giver only for a fresh pickup by a rival', { t
   };
   const pick = async (bot, drop, name) => {
     const before = items(bot, name);
-    await run.minecraft.batch([tp(bot, drop.position)]);
+    await activeRun.minecraft.batch([tp(bot, drop.position)]);
     await until(() => items(bot, name) > before, bot.username + ' picked up ' + name);
     await delay(150);
   };
@@ -287,15 +294,32 @@ test('the flower goal credits the giver only for a fresh pickup by a rival', { t
   const gift = await throwFlower(cedar, 'peony');
   await pick(brook, gift, 'peony');
   await until(() => amber.progress.give_flower, 'giver earned the flower goal');
-  assert.equal(amber.progress.give_flower.agent, 'Cedar');
+  const firstScore = amber.progress.give_flower;
+  assert.equal(firstScore.agent, 'Cedar');
+  assert.equal(firstScore.count, 1);
   assert.equal(blue.progress.give_flower, undefined);
   await until(() => everyoneSees(['give_flower'], []), 'every agent sees Amber score with chat disabled');
   assert.deepEqual(observations.get('Brook').pendingGoals, ['give_flower']);
+  for (const name of ['Cedar', 'Ember']) {
+    assert.ok(observations.get(name).flowerCooldown.remainingSeconds > 0);
+    assert.deepEqual(observations.get(name).pendingGoals, []);
+  }
+  assert.deepEqual(observations.get('Brook').flowerCooldown, { remainingSeconds: 0 });
+  for (const state of observations.values()) {
+    assert.deepEqual(state.scoreboard.teams.map(team => team.score), [4, 0]);
+    assert.ok(state.scoreboard.teams.every(team => !Object.hasOwn(team, 'flowerCooldown')));
+  }
   await run.minecraft.batch(['give SimAgent3 minecraft:peony[minecraft:custom_data={fixture:"preserved"}]']);
   await until(() => brook.inventory.items().some(item => item.name === 'peony' && item.count === 2),
     'gift tracking metadata was removed and the flower kept its custom data');
 
-  await run.minecraft.batch([tp(cedar, center.offset(4, 0, 0)), tp(brook, center)]);
+  await run.minecraft.batch([tp(cedar, other), tp(ember, center), tp(brook, away)]);
+  await until(() => ember.entity.position.distanceTo(center) < 0.4, 'teammate reached the handoff position');
+  const early = await throwFlower(ember, 'dandelion');
+  await pick(brook, early, 'dandelion');
+  assert.equal(amber.progress.give_flower, firstScore, 'teammates cannot each score during the shared cooldown');
+
+  await run.minecraft.batch([tp(cedar, center.offset(4, 0, 0)), tp(ember, other), tp(brook, center)]);
   await until(() => cedar.entity.position.distanceTo(center) > 3 &&
     brook.entity.position.distanceTo(center) < 0.4, 'reciprocal handoff starting positions');
   const reply = await throwFlower(brook, 'dandelion');
@@ -303,6 +327,35 @@ test('the flower goal credits the giver only for a fresh pickup by a rival', { t
   await until(() => blue.progress.give_flower, 'rival earned the goal by reciprocating');
   assert.equal(blue.progress.give_flower.agent, 'Brook');
   await until(() => everyoneSees(['give_flower'], ['give_flower']), 'every agent sees the reciprocal score');
+
+  run.clock.past += firstScore.elapsedMs + 60_000 - run.clock.elapsed();
+  await run.minecraft.batch([tp(cedar, center), tp(brook, away), 'give SimAgent1 minecraft:poppy']);
+  await until(() => items(cedar, 'poppy') === 1 && cedar.entity.position.distanceTo(center) < 0.4, 'second handoff starting positions');
+  const second = await throwFlower(cedar, 'poppy');
+  await pick(brook, second, 'poppy');
+  await until(() => amber.progress.give_flower.count === 2, 'original giver scores again after the cooldown');
+  assert.equal(amber.progress.give_flower.agent, 'Cedar');
+  assert.deepEqual(run.snapshot().teams.map(team => team.score), [8, 4]);
+  await until(() => [...observations.values()].every(state => state.scoreboard.teams[0].score === 8),
+    'all agents see points change even when the completed goal flags stay the same');
+
+  await run.exclusive(() => run.pause());
+  const beforeSave = run.snapshot().teams;
+  await run.exclusive(() => run.save());
+  const claim = await claimCheckpoint(stateDir, run.id);
+  activeRun = new Run(claim.checkpoint.config, { ...options, checkpoint: claim.checkpoint });
+  await activeRun.start();
+  await claim.finish(activeRun.phase === 'paused');
+  assert.equal(activeRun.phase, 'paused', activeRun.error);
+  assert.deepEqual(activeRun.snapshot().teams, beforeSave);
+  await activeRun.exclusive(() => activeRun.resume());
+  [cedar, ember, brook] = [...activeRun.bots.values()];
+  activeRun.clock.past += 60_000;
+  await activeRun.minecraft.batch([tp(cedar, center), tp(brook, away), 'give SimAgent1 minecraft:cornflower']);
+  await until(() => items(cedar, 'cornflower') === 1 && cedar.entity.position.distanceTo(center) < 0.4,
+    'restored handoff starting positions');
+  await pick(brook, await throwFlower(cedar, 'cornflower'), 'cornflower');
+  await until(() => activeRun.snapshot().teams[0].score === 12, 'flower handoffs still score after restoring');
 });
 
 test('vanilla server enforces grace and reports actual chat, plans, health and goals', { timeout: 240_000 }, async t => {

@@ -4,12 +4,19 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { agentInventory, itemSummary, openBot, controlAgent, waitForBot } from './agent.mjs';
 import { stopControls } from './actions.mjs';
+import { goalDetails } from './config.mjs';
+import { flowerCooldownSeconds } from './flowers.mjs';
 import { Minecraft } from './minecraft.mjs';
-import { goalMessage, goalTeamCommands, installGoalPack, serverGoals } from './goal-pack.mjs';
+import { goalMessage, goalTeamCommands, installGoalPack, resetFlowerAdvancements, serverGoals } from './goal-pack.mjs';
 import { OpenAIRate } from './openai-rate.mjs';
 import { saveCheckpoint, savedController } from './checkpoints.mjs';
 
 const shield = 'sim_grace';
+const flowerGoal = 'give_flower';
+
+function teamScore(progress) {
+  return Object.entries(progress).reduce((score, [goal, hit]) => score + goalDetails[goal].points * (hit.count ?? 1), 0);
+}
 
 export class ActiveClock {
   constructor(now = () => performance.now()) {
@@ -112,8 +119,9 @@ export class Run {
       if (!this.restoring) {
         this.record('world', { seed: this.config.world.resolvedSeed, goals: this.config.goals, pvp: this.config.pvp,
           chat: this.config.chat, model: this.model?.name ?? null });
-        await installGoalPack(this.dir, this.id, this.config);
       }
+      // Previously saved runs need the repeatable flower advancement before Minecraft loads the world.
+      if (!this.restoring || this.config.goals.includes(flowerGoal)) await installGoalPack(this.dir, this.id, this.config);
       signal.throwIfAborted();
       await this.minecraft.start(signal);
       if (this.restoring) await this.minecraft.batch(['tick freeze']);
@@ -148,8 +156,9 @@ export class Run {
       }
       signal.throwIfAborted();
       await this.minecraft.batch([
-        ...(!this.restoring && this.config.goals.some(goal => ['enemy_kill', 'give_flower'].includes(goal))
+        ...(!this.restoring && this.config.goals.some(goal => ['enemy_kill', flowerGoal].includes(goal))
           ? goalTeamCommands(this.teams) : []),
+        ...(this.restoring && this.config.goals.includes(flowerGoal) ? resetFlowerAdvancements(this.teams) : []),
         ...this.agents.map(agent => 'gamemode survival ' + agent.username),
         'tick rate ' + this.tickRate,
       ]);
@@ -274,29 +283,47 @@ export class Run {
 
   completeGoal(agent, goal) {
     if (!['running', 'paused'].includes(this.phase) || !agent.connected ||
-      !this.config.goals.includes(goal) || agent.achievedGoals.has(goal)) return;
-    agent.achievedGoals.add(goal);
+      !this.config.goals.includes(goal)) return;
     const team = this.teams.find(item => item.id === agent.team);
-    if (team.progress[goal]) return;
-    const hit = { agent: agent.name, elapsedMs: Math.floor(this.clock.elapsed()) };
+    const previous = team.progress[goal];
+    const elapsedMs = Math.floor(this.clock.elapsed());
+    const hit = { agent: agent.name, elapsedMs };
+    if (goal === flowerGoal) {
+      if (this.flowerCooldown(team, elapsedMs).remainingSeconds > 0) return;
+      hit.count = previous ? (previous.count ?? 1) + 1 : 1;
+    } else {
+      if (agent.achievedGoals.has(goal)) return;
+      agent.achievedGoals.add(goal);
+      if (previous) return;
+    }
     team.progress[goal] = hit;
-    this.record('goal', { team: team.id, goal, ...hit });
+    this.record('goal', { team: team.id, goal, ...hit, points: goalDetails[goal].points, score: teamScore(team.progress) });
+  }
+
+  flowerCooldown(team, elapsedMs = Math.floor(this.clock.elapsed())) {
+    const last = team.progress[flowerGoal];
+    const remainingSeconds = last ? Math.max(0, flowerCooldownSeconds - Math.floor((elapsedMs - last.elapsedMs) / 1000)) : 0;
+    return { remainingSeconds };
   }
 
   agentContext(agent) {
     const team = this.teams.find(item => item.id === agent.team);
     const flags = this.config.chat;
+    const flowerEnabled = this.config.goals.includes(flowerGoal);
     const recentChat = (enabled, history, now) => enabled
       ? history.slice(-16).map(({ sender, text, elapsedMs }) => ({ sender, text, secondsAgo: Math.floor((now - elapsedMs) / 1000) }))
       : [];
     return {
       phaseSignal: () => this.phase === 'running' ? this.activity.signal : null,
       record: (type, fields) => this.record(type, { agent: agent.name, agentId: agent.id, ...fields }),
-      pendingGoals: () => this.config.goals.filter(goal => !agent.achievedGoals.has(goal)),
+      pendingGoals: (cooldown = this.flowerCooldown(team)) => this.config.goals.filter(goal => goal === flowerGoal
+        ? cooldown.remainingSeconds === 0 : !agent.achievedGoals.has(goal)),
+      flowerCooldown: () => flowerEnabled ? this.flowerCooldown(team) : undefined,
       scoreboard: () => ({
         goals: [...this.config.goals],
+        goalDetails: Object.fromEntries(this.config.goals.map(goal => [goal, goalDetails[goal]])),
         teams: this.teams.map(({ id, name, progress }) => ({
-          id, name, completedGoals: this.config.goals.filter(goal => Boolean(progress[goal])),
+          id, name, score: teamScore(progress), completedGoals: this.config.goals.filter(goal => Boolean(progress[goal])),
         })),
       }),
       teammates: () => team.agents.filter(item => item.id !== agent.id).map(item => item.name),
@@ -347,7 +374,10 @@ export class Run {
       seed: this.config.world.resolvedSeed, goals: this.config.goals, elapsedMs,
       tickRate: this.tickRate, chat, chatSettings: this.config.chat,
       pvp: this.pvpState(elapsedMs),
-      teams: this.teams.map(({ id, name, progress }) => ({ id, name, progress })),
+      teams: this.teams.map(team => ({
+        id: team.id, name: team.name, progress: team.progress, score: teamScore(team.progress),
+        ...(this.config.goals.includes(flowerGoal) ? { flowerCooldown: this.flowerCooldown(team, elapsedMs) } : {}),
+      })),
       agents: this.agents.map(({ id, username, name, team, connected, action, detail, strategy, objective, replanReason }) => {
         const bot = this.bots.get(id);
         const position = connected && bot?.isAlive ? bot.entity?.position : null;

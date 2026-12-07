@@ -49,6 +49,11 @@ const individualCriteria = {
 
 export const goalMessage = (runId, goal) => 'mc-sim:' + runId + ':' + goal;
 export const serverGoals = new Set([...Object.keys(individualCriteria), 'enemy_kill', 'give_flower']);
+const flowerAdvancement = index => 'give_flower_' + (index + 1);
+
+export function resetFlowerAdvancements(teams) {
+  return teams.map((_, index) => 'advancement revoke @a only ' + namespace + ':' + flowerAdvancement(index));
+}
 
 function onTeam(number) {
   return { condition: 'minecraft:entity_scores', entity: 'this', scores: { [teamScore]: number } };
@@ -101,7 +106,7 @@ export async function installGoalPack(serverDir, runId, { goals, teams }) {
         item: { items: '#mc_sim:flowers', predicates: { 'minecraft:custom_data': '{mc_sim_gift:{active:1b}}' } },
         distance: { absolute: { max: flowerHandoffRange } },
       });
-      definitions.push(['give_flower_' + (ownIndex + 1), 'give_flower', criteria]);
+      definitions.push([flowerAdvancement(ownIndex), 'give_flower', criteria]);
     });
   }
 
@@ -110,10 +115,20 @@ export async function installGoalPack(serverDir, runId, { goals, teams }) {
     writeFile(join(pack, 'pack.mcmeta'), JSON.stringify({
       pack: { pack_format: packFormat, description: 'Minecraft Control Room goal tracking' },
     })),
-    ...events.map(goal => writeFile(join(functions, goal + '.mcfunction'),
+    ...events.filter(goal => goal !== 'give_flower').map(goal => writeFile(join(functions, goal + '.mcfunction'),
       'tellraw @s ' + JSON.stringify({ text: goalMessage(runId, goal) }) + '\n')),
-    ...definitions.map(([name, reward, criteria]) => writeFile(join(advancements, name + '.json'), JSON.stringify({
-      criteria, requirements: [Object.keys(criteria)], rewards: { function: namespace + ':' + reward },
-    }))),
+    ...definitions.map(([name, goal, criteria]) => {
+      const repeatable = goal === 'give_flower';
+      const reward = repeatable ? name : goal;
+      return Promise.all([
+        writeFile(join(advancements, name + '.json'), JSON.stringify({
+          criteria, requirements: [Object.keys(criteria)], rewards: { function: namespace + ':' + reward },
+        })),
+        ...(repeatable ? [writeFile(join(functions, reward + '.mcfunction'), [
+          'tellraw @s ' + JSON.stringify({ text: goalMessage(runId, goal) }),
+          'advancement revoke @s only ' + namespace + ':' + name,
+        ].join('\n') + '\n')] : []),
+      ]);
+    }),
   ]);
 }

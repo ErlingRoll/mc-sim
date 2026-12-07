@@ -159,7 +159,8 @@ export function waitForBot(bot, signal) {
 function observation(bot, agent, context, previous) {
   const items = inventory(bot);
   const nearby = nearbyEntities(bot);
-  const pendingGoals = context.pendingGoals();
+  const flowerCooldown = context.flowerCooldown();
+  const pendingGoals = context.pendingGoals(flowerCooldown);
   const blocks = new Map();
   if (!landmarkIds.has(bot.registry)) landmarkIds.set(bot.registry, bot.registry.blocksArray.filter(block => landmarks.test(block.name)));
   const known = landmarkIds.get(bot.registry);
@@ -211,6 +212,7 @@ function observation(bot, agent, context, previous) {
       distance: Math.round(entity.position.distanceTo(bot.entity.position)),
     })),
     teammates: context.teammates(), pendingGoals, scoreboard: context.scoreboard(),
+    ...(flowerCooldown ? { flowerCooldown } : {}),
     chatChannels: context.chatChannels, messages: context.messages(), pvp: context.pvp(),
     previous: previous.slice(-10),
   };
@@ -403,7 +405,9 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
       needsAir(bot) ? lowAir.message : worldChange(bot, view, state, context);
     if (!workSignal.aborted && agent.connected && bot.isAlive && bot.entity && !decision) snapshot();
     const changed = interruption() || (state && context.scoreboard().teams.some((team, index) =>
-      team.completedGoals.length !== state.scoreboard.teams[index].completedGoals.length) && 'The public scoreboard changed.');
+      team.score !== state.scoreboard.teams[index].score) && 'The public scoreboard changed.') ||
+      (state?.flowerCooldown?.remainingSeconds > 0 && context.flowerCooldown().remainingSeconds === 0 &&
+        'Your team can score another flower handoff.');
     if (changed) {
       if (changed === lowAir.message) startRecovery();
       if (decision) context.record('agent-plan-discarded', { attempt, model: model.name, modelMs, reason: changed,
@@ -421,9 +425,11 @@ export async function controlAgent(bot, agent, context, model, stopSignal) {
       agent.strategy = modelStrategy ?? null;
       agent.objective = modelObjective ?? modelStrategy ?? null;
     } else {
-      decision = survivalDecision(bot, state, recent, attempt);
+      const team = state.scoreboard.teams.find(team => team.id === state.teamId);
+      const pendingGoals = state.pendingGoals.filter(goal => goal === 'give_flower' || !team.completedGoals.includes(goal));
+      decision = survivalDecision(bot, { ...state, pendingGoals }, recent, attempt);
       agent.strategy = model ? 'Built-in survival policy while the model is unavailable.' : 'Built-in survival policy.';
-      agent.objective = state.pendingGoals.map(goal => goalFlags[goal]).join(' · ') || 'Survive and explore';
+      agent.objective = pendingGoals.map(goal => goalFlags[goal]).join(' · ') || 'Survive and explore';
     }
     const approachChanged = agent.objective !== previousObjective || agent.strategy !== previousStrategy;
     if (reason !== planFinished || approachChanged) {

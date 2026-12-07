@@ -1,28 +1,35 @@
 import { randomBytes } from 'node:crypto';
 
-export const goalFlags = {
-  // Display order for Setup and the Monitor, from easiest to hardest in a fresh survival run.
-  obtain_log: 'Obtain a log',
-  craft_crafting_table: 'Craft a crafting table',
-  bread: 'Eat bread',
-  give_flower: 'Give a flower to a rival',
-  defeat_zombie: 'Defeat a zombie',
-  craft_campfire: 'Craft a campfire',
-  craft_iron_sword: 'Craft an iron sword',
-  die_to_iron_golem: 'Die to an iron golem',
-  equip_shield: 'Equip a shield in the off hand',
-  fill_water_bucket: 'Fill a water bucket',
-  equip_gold_boots: 'Equip golden boots',
-  diamond: 'Obtain a diamond',
-  obtain_emerald: 'Obtain an emerald',
-  enemy_kill: 'Kill an enemy player',
-  equip_iron_armor: 'Wear a full set of iron armor',
-  nether: 'Enter the Nether',
-  obtain_blaze_rod: 'Obtain a blaze rod',
-  trident: 'Obtain a trident',
-  craft_eye_of_ender: 'Craft an Eye of Ender',
-  end: 'Enter the End',
+const difficultyTiers = [[4, 'Easy'], [10, 'Moderate'], [16, 'Hard'], [20, 'Very hard']];
+const scoredGoal = (label, points) => ({
+  label, points, difficulty: difficultyTiers.find(([max]) => points <= max)[1],
+});
+
+// Display order for Setup and the Monitor, from easiest to hardest in a fresh survival run.
+export const goalDetails = {
+  obtain_log: scoredGoal('Obtain a log', 1),
+  craft_crafting_table: scoredGoal('Craft a crafting table', 2),
+  bread: scoredGoal('Eat bread', 3),
+  give_flower: scoredGoal('Give a flower to a rival', 4),
+  defeat_zombie: scoredGoal('Defeat a zombie', 5),
+  craft_campfire: scoredGoal('Craft a campfire', 6),
+  craft_iron_sword: scoredGoal('Craft an iron sword', 7),
+  die_to_iron_golem: scoredGoal('Die to an iron golem', 8),
+  equip_shield: scoredGoal('Equip a shield in the off hand', 9),
+  fill_water_bucket: scoredGoal('Fill a water bucket', 10),
+  equip_gold_boots: scoredGoal('Equip golden boots', 11),
+  diamond: scoredGoal('Obtain a diamond', 12),
+  obtain_emerald: scoredGoal('Obtain an emerald', 13),
+  enemy_kill: scoredGoal('Kill an enemy player', 14),
+  equip_iron_armor: scoredGoal('Wear a full set of iron armor', 15),
+  nether: scoredGoal('Enter the Nether', 16),
+  obtain_blaze_rod: scoredGoal('Obtain a blaze rod', 17),
+  trident: scoredGoal('Obtain a trident', 18),
+  craft_eye_of_ender: scoredGoal('Craft an Eye of Ender', 19),
+  end: scoredGoal('Enter the End', 20),
 };
+
+export const goalFlags = Object.fromEntries(Object.entries(goalDetails).map(([id, { label }]) => [id, label]));
 
 export const limits = {
   teams: 8, agents: 16, name: 32, instructions: 2000,
